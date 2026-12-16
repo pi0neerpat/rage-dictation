@@ -15,8 +15,8 @@ Rage Dictation runs on macOS 13 or later. With Xcode Command Line Tools and
 [Homebrew](https://brew.sh/) available, download this repository and run the installer.
 
 ```bash
-git clone https://github.com/pi0neerpat/best-dictation.git
-cd best-dictation
+git clone https://github.com/pi0neerpat/rage-dictation.git
+cd rage-dictation
 ./install.sh
 ```
 
