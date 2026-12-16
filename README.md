@@ -1,4 +1,8 @@
 <p align="center">
+  <img src="docs/icon.png" alt="Best Dictation rocket microphone" width="144">
+</p>
+
+<p align="center">
   <img src="docs/hero.svg" alt="Best Dictation: hold right Command, speak, release, and the text is typed at your cursor" width="100%">
 </p>
 
@@ -29,13 +33,14 @@ here in case it's useful to you too.
 - **Always copied to the clipboard as well,** so nothing is lost if focus wasn't in a text field.
 - **A live waveform pill** at the bottom of the screen shows the mic is really picking you up, then switches to
   "Transcribing…", then disappears when the text lands.
-- **Menu bar model picker** to trade speed for accuracy (`base.en` by default, up to `large-v3-turbo`).
+- **Menu bar model picker** to trade speed for accuracy. The menu also lets you toggle streaming, which starts
+  transcribing during pauses while you hold right ⌘.
 - **Only the words you said.** Whisper's `[BLANK_AUDIO]`, `(laughs)`, `*breathes*`, `♪ lyrics ♪` and speaker
   dashes are stripped.
 
 ## How fast
 
-Measured on real recordings of my voice. Times are for the transcription step after you release the key.
+Measured with the remote backend on real recordings of my voice. Transcription times cover the period after you release the key.
 
 | | Result |
 |---|---|
@@ -50,8 +55,8 @@ Measured on real recordings of my voice. Times are for the transcription step af
 flowchart LR
     K["right ⌘ held<br/>(Hammerspoon eventtap)"] --> R["record-mic<br/>Swift · AudioQueue · 512-frame buffers"]
     R -- "RMS levels over stdout<br/>~94 per second" --> O["Overlay pill<br/>noise gate + fast attack"]
-    R -- "mic.caf" --> T["host-transcribe.py"]
-    T -- "16 kHz WAV + job" --> W[("whisper.cpp<br/>on a GPU host")]
+    R -- "Full take or speech segments" --> T["host-transcribe.py"]
+    T -- "16 kHz WAV" --> W[("whisper.cpp<br/>local or remote")]
     W -- text --> F["Non-speech filter"]
     F --> C["Clipboard + keystrokes<br/>at the cursor"]
 ```
@@ -61,34 +66,52 @@ flowchart LR
 | `hammerspoon-dictate.lua` | Hotkey, state machine (idle → starting → recording → stopping), overlay, menu bar, 180 s watchdog |
 | `record-mic.swift` | Low-latency mic capture with AudioQueue, streams RMS levels for the waveform |
 | `dictate.sh` | `record` / `stop` / `models` / `model [name]` / `last`, with a lock so takes can't overlap |
-| `host-transcribe.py` | Ships the take to whisper, polls at 0.1 s, filters non-speech text |
-| `install-hammerspoon.sh` | Builds the recorder and installs a frozen copy, so editing the repo can't break the running tool |
+| `host-transcribe.py` | Segments speech, runs either Whisper backend, filters non-speech text |
+| `install.sh` | Checks dependencies, verifies the default model, compiles the recorder, and installs the Hammerspoon integration |
 | `selfcheck.sh`, `test-waveform.lua`, `measure-waveform.sh` | End-to-end check, waveform unit test, per-stage latency measurement |
-
-### A note on the engine
-
-**In my setup, whisper runs on a different machine.** I work inside a macOS VM, which is far too slow for speech
-recognition (minutes per take), so the VM only records and sends each take to whisper.cpp on the host Mac's GPU
-through a small authenticated job server. That part lives in my homelab, not in this repo.
-
-To run it on your own Mac, point `transcribe()` in `host-transcribe.py` at a local
-[whisper.cpp](https://github.com/ggml-org/whisper.cpp) instead, for example
-`whisper-cli -m ggml-base.en.bin -f take.wav -otxt -nt -bs 1 -bo 1 -nf`. The recorder, overlay, hotkey and filter
-don't depend on where whisper runs.
 
 ## Setup
 
-Requirements: macOS, [Hammerspoon](https://www.hammerspoon.org) (with Accessibility permission), Xcode command
-line tools (`swiftc`), `ffmpeg`, and a whisper.cpp backend (see above).
+On macOS, install the Xcode command line tools with `xcode-select --install` if needed. The installer uses
+[Homebrew](https://brew.sh/) to get whisper.cpp or Hammerspoon when they're missing.
 
 ```bash
-git clone https://github.com/pi0neerpat/best-dictation.git
-cd best-dictation
-./install-hammerspoon.sh      # builds the recorder, installs into ~/.hammerspoon
-./selfcheck.sh                # filter test + a real transcription
+git clone https://github.com/pi0neerpat/best-dictation.git && cd best-dictation && ./install.sh
 ```
 
-Then reload Hammerspoon, click into any text field, and hold right ⌘.
+In System Settings → Privacy & Security, allow Hammerspoon under Microphone and Accessibility. Open Hammerspoon
+or reload its config, click into any text field, and hold right ⌘. The rocket microphone in the menu bar opens
+the model picker.
+
+<p>
+  <img src="docs/icon-previews/menubar-2x-light.png" alt="Rocket microphone in a light menu bar">
+  <img src="docs/icon-previews/menubar-2x-dark.png" alt="Rocket microphone in a dark menu bar">
+</p>
+
+### Models and backends
+
+**Local is the default.** Your Mac transcribes the audio with whisper.cpp. The installer downloads
+`ggml-base.en.bin` to `~/.local/share/best-dictation/models/`. Add other compatible `ggml-*.bin` files from
+[the whisper.cpp model repository](https://huggingface.co/ggerganov/whisper.cpp/tree/main) to that directory.
+The menu lists the models installed there.
+
+| Model | Trade-off |
+|---|---|
+| `ggml-tiny.en` | Fastest English model |
+| `ggml-base.en` | Default balance of speed and accuracy for English |
+| `ggml-small.en` | More accurate English model, with more memory and compute |
+| `ggml-large-v3-turbo-q5_0` | Quantized multilingual model, with higher memory and compute needs than base |
+
+**Remote is opt-in.** I use it from a macOS VM and send takes to my host Mac's GPU. It requires the host-media
+Whisper job API (port 8781), its authenticated VM client, the VMShare mount, and `ffmpeg`. For this setup, the
+menu lists the supported host models, including fast models staged under `VMShare/.dictate/models/`.
+
+```bash
+~/.local/share/best-dictation/live/dictate.sh backend remote
+~/.local/share/best-dictation/live/dictate.sh backend local
+```
+
+The commands save the choice to `~/.local/share/best-dictation/backend`. The next transcription uses that choice.
 
 ## Built with AI agents
 

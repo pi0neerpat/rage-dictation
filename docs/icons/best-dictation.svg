@@ -1,0 +1,16 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
+ <defs>
+  <linearGradient id="bg" x2="1" y2="1"><stop stop-color="#172b63"/><stop offset="1" stop-color="#29145c"/></linearGradient>
+  <linearGradient id="metal" x2="0" y2="1"><stop stop-color="#fff8d9"/><stop offset=".55" stop-color="#d9e7ff"/><stop offset="1" stop-color="#8297d4"/></linearGradient>
+  <linearGradient id="fire" x2="0" y2="1"><stop stop-color="#fff36a"/><stop offset=".45" stop-color="#ff9d43"/><stop offset="1" stop-color="#ff4f82"/></linearGradient>
+ </defs>
+ <rect x="36" y="36" width="952" height="952" rx="220" fill="url(#bg)"/>
+ <circle cx="220" cy="230" r="17" fill="#fff4bd"/><circle cx="810" cy="270" r="12" fill="#fff4bd"/><circle cx="760" cy="740" r="10" fill="#94dfff"/>
+ <path d="M180 552 312 492l-20 101-102 53zm664 0-132-60 20 101 102 53z" fill="#44dcff" stroke="#102352" stroke-width="22" stroke-linejoin="round"/>
+ <path d="M454 718h116l56 184-112-78-112 78z" fill="url(#fire)" stroke="#102352" stroke-width="24" stroke-linejoin="round"/>
+ <rect x="370" y="178" width="284" height="524" rx="142" fill="url(#metal)" stroke="#102352" stroke-width="30"/>
+ <path d="M408 328h208M398 392h228M398 456h228M408 520h208" fill="none" stroke="#5368a8" stroke-width="22" stroke-linecap="round"/>
+ <path d="M314 442v48c0 111 90 201 201 201s201-90 201-201v-48" fill="none" stroke="#fff8e2" stroke-width="35" stroke-linecap="round"/>
+ <path d="M515 693v93m-102 0h204" fill="none" stroke="#fff8e2" stroke-width="34" stroke-linecap="round"/>
+ <path d="m756 203 16 40 40 16-40 16-16 40-16-40-40-16 40-16z" fill="#fff36a"/>
+</svg>

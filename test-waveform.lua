@@ -1,8 +1,21 @@
 -- Run from the repository root with Lua 5.3 or newer.
 if hs and hs.reload then error("Run this test in standalone Lua, outside Hammerspoon") end
 
-local hotkey, stream, recording, completeRecording, scroll, completeStop
+local hotkey, stream, recording, completeRecording, scroll, completeStop, menuItems
+local menuOutput = "local\nggml-tiny.en\nggml-base.en\nggml-tiny.en\n"
 local now, scrolls, updates, stops = 0, 0, 0, 0
+local streaming, typed, clipboard, released = false, "", "old clipboard", false
+local realOpen = io.open
+io.open = function(path, mode)
+  if path:match("/streaming$") and mode == "r" then
+    return {read = function() return streaming and "on" or "off" end, close = function() end}
+  end
+  if path:match("/capture/stop$") then
+    return {close = function() released = true end}
+  end
+  if path:match("/last$") then return nil end
+  return realOpen(path, mode)
+end
 local canvas = {bars = {}}
 for _, method in ipairs({"behavior", "level", "clickActivating", "canvasMouseEvents", "show", "delete"}) do
   canvas[method] = function(self) return self end
@@ -24,15 +37,30 @@ hs = {
       hotkey = callback
       return {start = function() end}
     end,
+    keyStrokes = function(text) typed = typed .. text end,
   },
+  pasteboard = {setContents = function(text) clipboard = text end},
   screen = {primaryScreen = function()
     return {fullFrame = function() return {x = 0, y = 0, w = 800, h = 600} end}
   end},
   canvas = {new = function() return canvas end},
-  menubar = {new = function() end},
+  menubar = {new = function()
+    return {
+      setIcon = function(self, path, template)
+        assert(path:match("/live/menubar%-template%.tiff$") and template)
+        return self
+      end,
+      setTooltip = function(self) return self end,
+      setMenu = function(_, menu) menuItems = menu end,
+    }
+  end},
+  execute = function(command)
+    assert(command:match("models %-%-menu$"))
+    return menuOutput or "", menuOutput ~= nil
+  end,
   task = {new = function(_, done, receive, args)
     if args then
-      assert(args[2] == "record" and args[3] == "--stream")
+      assert(args[2] == "record" and args[3] == (streaming and "--streaming" or "--stream"))
       stream, completeRecording = receive, done
       recording = {start = function() return true end}
       return recording
@@ -54,7 +82,19 @@ hs = {
   end, doAfter = function() return {stop = function() end} end},
 }
 
-dofile("dictate/hammerspoon-dictate.lua")
+dofile("hammerspoon-dictate.lua")
+
+local items = menuItems()
+assert(items[3].title == "Local Whisper")
+assert(items[4].title == "ggml-base.en" and not items[4].checked)
+assert(items[5].title == "ggml-tiny.en" and items[5].checked)
+menuOutput = "remote\nggml-small.en\nggml-small.en\n"
+items = menuItems()
+assert(items[3].title == "Remote Whisper" and items[4].checked)
+menuOutput = "local\n\n"
+assert(menuItems()[4].title == "No models installed")
+menuOutput = nil
+assert(menuItems()[3].title == "Models unavailable")
 
 local function press(flags)
   hotkey({getKeyCode = function() return 54 end, rawFlags = function() return flags end})
@@ -137,5 +177,21 @@ press(0)
 press(1)
 assert(stream(recording, "CAPTURE_OPEN\n") and scroll, "the next press should start a recording")
 completeRecording(1)
+
+streaming = true
+press(1)
+assert(stream(recording, "CAPTURE_OPEN\nSEGMENT\t1\t2.0\t1.0\t1.4\tHello world.\n"))
+assert(typed == "Hello world." and clipboard == "old clipboard")
+press(0)
+assert(released and stops == 2)
+assert(stream(recording, "SEGMENT\t2\t2.0\t1.0\t1.4\tGood morning.\n"))
+completeRecording(0, "SEGMENT\t2\t2.0\t1.0\t1.4\tGood morning.\n")
+assert(typed == "Hello world. Good morning." and clipboard == typed)
+press(1)
+assert(stream(recording, "CAPTURE_OPEN\n"))
+press(0)
+completeRecording(0, "")
+assert(clipboard == typed, "empty takes should leave the clipboard unchanged")
+io.open = realOpen
 
 print("waveform checks passed (14 Hz scroll, immediate attack, 90 ms release)")

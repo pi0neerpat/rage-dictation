@@ -1,10 +1,11 @@
 local home = os.getenv("HOME")
 local dir = os.getenv("DICTATE_DIR")
-if not dir or dir == "" then dir = home .. "/.local/share/dictate" end
+if not dir or dir == "" then dir = home .. "/.local/share/best-dictation" end
 local script = dir .. "/live/dictate.sh"
 local rightCommand = hs.eventtap.event.rawFlagMasks.deviceRightCommand
 local state = "idle"
 local task, recordingTask
+local streaming, transcript, releasedAt, lastSegment
 local overlay
 local timer
 local watchdog
@@ -97,6 +98,14 @@ local function showTranscribing()
   })
 end
 
+local function streamingEnabled()
+  local file = io.open(dir .. "/streaming", "r")
+  if not file then return true end
+  local enabled = file:read("*l") ~= "off"
+  file:close()
+  return enabled
+end
+
 local function finish()
   stopScrolling()
   if watchdog then watchdog:stop(); watchdog = nil end
@@ -105,33 +114,57 @@ local function finish()
   state = "idle"
 end
 
+local function finishTranscript()
+  if #transcript > 0 then
+    hs.pasteboard.setContents(table.concat(transcript, " "))
+    if releasedAt then
+      local last = io.open(dir .. "/last", "w")
+      if last then
+        last:write(("%.1f\n"):format((hs.timer.absoluteTime() - releasedAt) / 1e9))
+        last:close()
+      end
+    end
+  end
+  finish()
+end
+
+local function typeSegment(text)
+  local prefix = #transcript > 0 and " " or ""
+  transcript[#transcript + 1] = text
+  local ok = pcall(hs.eventtap.keyStrokes, prefix .. text)
+  if not ok then print("Dictate could not type a transcript segment") end
+end
+
+local function startWatchdog(stopping)
+  watchdog = hs.timer.doAfter(180, function()
+    task, recordingTask = nil, nil
+    finishTranscript()
+    stopping:terminate()
+    hs.notify.new({title = "Dictation timed out"}):send()
+  end)
+end
+
 local function stop()
   state = "stopping"
+  if streaming then
+    local marker = io.open(dir .. "/capture/stop", "w")
+    if marker then marker:close() end
+    startWatchdog(recordingTask)
+    return
+  end
   local stopping
   stopping = hs.task.new("/bin/bash", function(code, text)
     if task ~= stopping then return end
     task = nil
-    local ok, err = true
-    if code == 0 and text ~= "" then
-      ok, err = pcall(function()
-        hs.pasteboard.setContents(text)
-        hs.eventtap.keyStrokes(text)
-      end)
-    end
-    finish()
-    if not ok then error(err) end
+    if code == 0 and text ~= "" then typeSegment(text) end
+    finishTranscript()
   end, {script, "stop"})
   task = stopping
   if not (task and task:start()) then
     task = nil
     finish()
   else
-    watchdog = hs.timer.doAfter(180, function()
-      task = nil
-      finish()
-      stopping:terminate()
-      hs.notify.new({title = "Dictation timed out"}):send()
-    end)
+    startWatchdog(stopping)
   end
 end
 
@@ -159,6 +192,13 @@ local function receiveLevels(source, bytes)
       end
     elseif line == "CAPTURE_TIMEOUT" then
       if state == "recording" then finish() end
+    elseif streaming and line:sub(1, 8) == "SEGMENT\t" then
+      local number, text = line:match("^SEGMENT\t(%d+)\t[^\t]+\t[^\t]+\t[^\t]+\t(.*)$")
+      number = tonumber(number)
+      if number and number > lastSegment then
+        lastSegment = number
+        if text ~= "" then typeSegment(text) end
+      end
     elseif state == "recording" then
       local value, stamp = line:match("^lavfi%.astats%.Overall%.RMS_level=(%S+)%s*(%d*)$")
       local level, written = tonumber(value), tonumber(stamp)
@@ -184,22 +224,31 @@ dictateTap = hs.eventtap.new({hs.eventtap.event.types.flagsChanged}, function(ev
   local down = (event:rawFlags() & rightCommand) ~= 0
   if down and state == "idle" then
     state = "starting"
+    streaming, transcript, releasedAt, lastSegment = streamingEnabled(), {}, nil, 0
     showRecording()
     local recording
-    recording = hs.task.new("/bin/bash", function()
+    recording = hs.task.new("/bin/bash", function(code, output)
       if recordingTask ~= recording then return end
+      if streaming and output and output ~= "" then receiveLevels(recording, output) end
       recordingTask = nil
-      if state == "starting" or state == "recording" or state == "released" then finish() end
-    end, receiveLevels, {script, "record", "--stream"})
+      if streaming then
+        if code ~= 0 then hs.notify.new({title = "Dictation capture or transcription failed"}):send() end
+        finishTranscript()
+      elseif state == "starting" or state == "recording" or state == "released" then
+        finish()
+      end
+    end, receiveLevels, {script, "record", streaming and "--streaming" or "--stream"})
     recordingTask = recording
     if not (recording and recording:start()) then
       recordingTask = nil
       finish()
     end
   elseif not down and state == "starting" then
+    releasedAt = hs.timer.absoluteTime()
     state = "released"
     showTranscribing()
   elseif not down and state == "recording" then
+    releasedAt = hs.timer.absoluteTime()
     showTranscribing()
     stop()
   end
@@ -207,8 +256,6 @@ dictateTap = hs.eventtap.new({hs.eventtap.event.types.flagsChanged}, function(ev
   return false
 end):start()
 
-local mic = "🎙"
-local models = {"ggml-base.en", "ggml-tiny.en", "ggml-small.en", "ggml-large-v3-turbo-q5_0"}
 local modelTask
 dictateMenu = hs.menubar.new()
 
@@ -226,18 +273,29 @@ local function modelAction(model)
 end
 
 if dictateMenu then
-  dictateMenu:setTitle(mic):setTooltip("Dictation model"):setMenu(function()
-    local selected = "ggml-large-v3-turbo-q5_0"
-    local file = io.open(dir .. "/model", "r")
-    if file then
-      local saved = file:read("*l")
-      file:close()
-      for _, model in ipairs(models) do
-        if model == saved then selected = model end
+  if not dictateMenu:setIcon(dir .. "/live/menubar-template.tiff", true) then
+    dictateMenu:setTitle("Best Dictation")
+  end
+  dictateMenu:setTooltip("Best Dictation"):setMenu(function()
+    local command = "/bin/bash '" .. script:gsub("'", "'\\''") .. "' models --menu"
+    local output, ok = hs.execute(command)
+    local backend, selected, modelList
+    if ok then backend, selected, modelList = output:match("^([^\n]+)\n([^\n]*)\n(.*)$") end
+    local enabled = streamingEnabled()
+    local items = {{title = "Streaming", checked = enabled, fn = function()
+      local setting = io.open(dir .. "/streaming", "w")
+      if setting then
+        setting:write(enabled and "off\n" or "on\n")
+        setting:close()
       end
+    end}, {title = "-"}}
+    if backend then
+      items[#items + 1] = {title = backend == "local" and "Local Whisper" or "Remote Whisper", disabled = true}
     end
-    local items = {}
-    for _, model in ipairs(models) do
+    if not modelList or modelList == "" then
+      items[#items + 1] = {title = modelList and "No models installed" or "Models unavailable", disabled = true}
+    end
+    for model in (modelList or ""):gmatch("[^\n]+") do
       items[#items + 1] = {
         title = model,
         checked = model == selected,

@@ -3,22 +3,41 @@ set -eu
 export PATH=/opt/homebrew/bin:/usr/local/bin:$PATH
 
 umask 077
-dir=${DICTATE_DIR:-$HOME/.local/share/dictate}
+dir=${DICTATE_DIR:-$HOME/.local/share/best-dictation}
 capture=$dir/capture
 recorder=$dir/live/record-mic
 host_script=$(dirname "${BASH_SOURCE[0]}")/host-transcribe.py
+if [[ -s "$dir/tool-path" ]]; then PATH="$(<"$dir/tool-path"):$PATH"; export PATH; fi
 
-# Whisper ALWAYS runs on the host (host-media :8781). base.en/tiny.en live in VMShare/.dictate/models,
-# which the host reads; turbo/small.en live in the host's own models dir.
+backend() {
+  local value=${DICTATE_BACKEND:-}
+  [[ -n $value ]] || { [[ -s "$dir/backend" ]] && value=$(<"$dir/backend") || value=local; }
+  case $value in local|remote) printf '%s\n' "$value";; *) echo "Unknown backend: $value" >&2; return 2;; esac
+}
+
 host_models() {
   printf '%s\n' ggml-base.en ggml-tiny.en ggml-small.en ggml-large-v3-turbo-q5_0
 }
 
+available_models() {
+  if [[ $(backend) == remote ]]; then host_models; else
+    local file
+    for file in "$dir"/models/ggml-*.bin; do
+      [[ -f $file ]] || continue
+      local name
+      name=$(basename "$file" .bin)
+      valid_model "$name" || continue
+      printf '%s\n' "$name"
+    done
+    return 0
+  fi
+}
+
 valid_model() {
-  case $1 in
-    ggml-base.en|ggml-tiny.en|ggml-small.en|ggml-large-v3-turbo-q5_0) return 0 ;;
-    *) return 1 ;;
-  esac
+  if [[ $(backend) == remote ]]; then
+    case $1 in ggml-base.en|ggml-tiny.en|ggml-small.en|ggml-large-v3-turbo-q5_0) return 0;; *) return 1;; esac
+  fi
+  [[ $1 == ggml-[A-Za-z0-9._-]* ]] && [[ $1 != *[!A-Za-z0-9._-]* ]] && [[ -f "$dir/models/$1.bin" ]]
 }
 
 selected_model() {
@@ -30,11 +49,24 @@ selected_model() {
       return
     fi
   fi
+  if [[ $(backend) == local ]]; then
+    if valid_model ggml-base.en; then
+      printf '%s\n' ggml-base.en
+      return
+    fi
+    name=$(available_models | head -n 1)
+    [[ -n $name ]] || { echo "No local Whisper models installed. Run ./install.sh." >&2; return 1; }
+    printf '%s\n' "$name"
+    return
+  fi
   printf '%s\n' ggml-base.en
 }
 
 transcribe() {
-  python3 "$host_script" "$dir" "$(selected_model)" "$1"
+  local active_backend model
+  active_backend=$(backend)
+  model=$(selected_model)
+  python3 "$host_script" "$dir" "$active_backend" "$model" "$1"
 }
 
 record_capture() {
@@ -69,12 +101,19 @@ wait_for_capture() {
 case ${1:-} in
   record)
     if [[ -z ${DICTATE_TEST_INPUT:-} && ! -x "$recorder" ]]; then
-      echo "Missing microphone recorder: $recorder. Run install-hammerspoon.sh first." >&2
+      echo "Missing microphone recorder: $recorder. Run ./install.sh first." >&2
       exit 1
     fi
+    active_backend=$(backend)
+    model=$(selected_model)
     mkdir -p "$dir"
     if [[ -f "$capture/abandoned" && -s "$capture/result" ]]; then rm -rf "$capture"; fi
     mkdir "$capture" 2>/dev/null || { echo "A capture is already open" >&2; exit 1; }
+    if [[ ${2:-} == --streaming ]]; then
+      set -- --segments
+      if [[ ${DICTATE_MEASURE:-} == 1 || -e $dir/measure ]]; then set -- "$@" --measure; fi
+      exec python3 "$host_script" --stream "$dir" "$active_backend" "$model" "$capture" "$recorder" "$capture" "$@"
+    fi
     if [[ ${2:-} == --stream ]]; then
       printf 'CAPTURE_OPEN\n'
       set --
@@ -120,15 +159,36 @@ case ${1:-} in
       echo "Microphone capture failed (see $dir/mic.log)" >&2
       exit 1
     fi
-    exec python3 "$host_script" "$dir" "$(selected_model)" "$capture/mic.caf" "$capture"
+    if ! active_backend=$(backend) || ! model=$(selected_model); then
+      rmdir "$capture/finalizing"
+      exit 1
+    fi
+    exec python3 "$host_script" "$dir" "$active_backend" "$model" "$capture/mic.caf" "$capture"
     ;;
   models)
-    host_models
+    if [[ ${2:-} == --menu ]]; then
+      active_backend=$(backend)
+      printf '%s\n' "$active_backend"
+      selected=$(selected_model 2>/dev/null || true)
+      printf '%s\n' "$selected"
+      available_models
+    else
+      available_models
+    fi
+    ;;
+  backend)
+    if [[ $# == 1 ]]; then backend; exit; fi
+    if [[ $# != 2 ]] || [[ $2 != local && $2 != remote ]]; then echo "Usage: $0 backend [local|remote]" >&2; exit 2; fi
+    mkdir -p "$dir"
+    backend_file=$(mktemp "$dir/backend.XXXXXX")
+    trap 'rm -f "$backend_file"' EXIT
+    printf '%s\n' "$2" >"$backend_file"
+    mv -f "$backend_file" "$dir/backend"
     ;;
   model)
     if [[ $# == 1 ]]; then selected_model; exit; fi
     if [[ $# != 2 ]] || ! valid_model "$2"; then
-      echo "Unknown host Whisper model: ${2:-}" >&2
+      echo "Unknown $(backend) Whisper model: ${2:-}" >&2
       exit 2
     fi
     mkdir -p "$dir"
@@ -141,7 +201,7 @@ case ${1:-} in
     if [[ -f "$dir/last" ]]; then cat "$dir/last"; fi
     ;;
   *)
-    echo "usage: $0 record|stop|models|model [name]|last" >&2
+    echo "usage: $0 record|stop|models [--menu]|model [name]|backend [local|remote]|last" >&2
     exit 2
     ;;
 esac

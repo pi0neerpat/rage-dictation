@@ -103,7 +103,7 @@ func defaultInputSampleRate() -> Double {
     return rate > 0 ? rate : 48000
 }
 
-func record(in directory: URL, measure: Bool) throws {
+func record(in directory: URL, measure: Bool, segments: Bool) throws {
     let restoreInputBufferSize = requestInputBufferSize(measure: measure)
     defer { restoreInputBufferSize() }
 
@@ -112,12 +112,17 @@ func record(in directory: URL, measure: Bool) throws {
                                      channels: 1, interleaved: true) else {
         throw CocoaError(.fileReadNoPermission)
     }
-    let file = try AVAudioFile(
+    let file = segments ? nil : try AVAudioFile(
         forWriting: directory.appendingPathComponent("mic.caf"),
         settings: format.settings,
         commonFormat: format.commonFormat,
         interleaved: format.isInterleaved
     )
+    let rawURL = directory.appendingPathComponent("mic.f32")
+    if segments { try Data().write(to: rawURL) }
+    let raw = segments ? try FileHandle(forWritingTo: rawURL) : nil
+    defer { try? raw?.close() }
+    var frame: Int64 = 0
     // AudioQueue fills these buffers independently of AVAudioEngine's tap batching.
     let callbackQueue = DispatchQueue(label: "dictate.capture")
     var captureError: Error?
@@ -137,12 +142,16 @@ func record(in directory: URL, measure: Bool) throws {
                     throw CocoaError(.fileReadCorruptFile)
                 }
                 buffer.frameLength = bytes / format.streamDescription.pointee.mBytesPerFrame
-                try file.write(from: buffer)
+                try file?.write(from: buffer)
+                if let raw {
+                    try raw.write(contentsOf: Data(bytes: input.pointee.mAudioData, count: Int(bytes)))
+                }
                 levels(in: buffer) { level, end in
                     let line = "lavfi.astats.Overall.RMS_level=\(level)"
                     let beforeWrite = measure ? AVAudioTime.seconds(forHostTime: mach_absolute_time()) : 0
                     let stamp = measure ? " \(UInt64(beforeWrite * 1e9))" : ""
-                    FileHandle.standardOutput.write(Data("\(line)\(stamp)\n".utf8))
+                    let position = segments ? " @\(frame + Int64(end))" : ""
+                    FileHandle.standardOutput.write(Data("\(line)\(stamp)\(position)\n".utf8))
                     guard measure else { return }
                     let emitted = AVAudioTime.seconds(forHostTime: mach_absolute_time())
                     let when = timestamp.pointee
@@ -153,6 +162,7 @@ func record(in directory: URL, measure: Bool) throws {
                     let metrics = "TIMING\(stamp) \(arrival) \(buffer.frameLength) \(format.sampleRate) \(pipeline) \((emitted - arrival) * 1000) \((emitted - beforeWrite) * 1000) \(audioAge)\n"
                     FileHandle.standardError.write(Data(metrics.utf8))
                 }
+                frame += Int64(buffer.frameLength)
             }
             let status = AudioQueueEnqueueBuffer(queue, input, 0, nil)
             if status != kAudioQueueErr_EnqueueDuringReset { try checkAudio(status) }
@@ -170,6 +180,7 @@ func record(in directory: URL, measure: Bool) throws {
         try checkAudio(AudioQueueEnqueueBuffer(queue, buffer, 0, nil))
     }
     try checkAudio(AudioQueueStart(queue, nil))
+    if segments { print("RATE \(Int(format.sampleRate))"); fflush(stdout) }
     try Data().write(to: directory.appendingPathComponent("ready"))
     let stop = directory.appendingPathComponent("stop").path
     while !FileManager.default.fileExists(atPath: stop) {
@@ -204,7 +215,8 @@ if CommandLine.arguments[1] == "--test-cadence" {
 
 let directory = URL(fileURLWithPath: CommandLine.arguments[1])
 do {
-    try record(in: directory, measure: CommandLine.arguments.contains("--measure"))
+    let segments = CommandLine.arguments.contains("--segments")
+    try record(in: directory, measure: CommandLine.arguments.contains("--measure"), segments: segments)
     try Data("0\n".utf8).write(to: directory.appendingPathComponent("result"), options: .atomic)
 } catch {
     FileHandle.standardError.write(Data("\(error)\n".utf8))
