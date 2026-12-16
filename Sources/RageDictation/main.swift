@@ -400,16 +400,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func type(_ text: String) {
         guard !text.isEmpty else { return }
         let source = CGEventSource(stateID: .hidSystemState)
-        let characters = Array(text.unicodeScalars)
-        for offset in stride(from: 0, to: characters.count, by: 10) {
-            let chunk = Array(String(String.UnicodeScalarView(characters[offset..<min(offset + 10, characters.count)])).utf16)
-            chunk.withUnsafeBufferPointer { buffer in
+        let mapping = KeyboardMapping.currentLayout()
+        for scalar in text.unicodeScalars {
+            let string = scalar == "\n" ? "\r" : String(scalar)
+            let key = scalar == "\n" ? KeyboardMapping(keyCode: 36, shift: false, option: false) : mapping[scalar]
+            let utf16 = Array(string.utf16)
+            utf16.withUnsafeBufferPointer { buffer in
                 guard let pointer = buffer.baseAddress else { return }
                 for keyDown in [true, false] {
-                    guard let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: keyDown) else { continue }
+                    guard let event = CGEvent(keyboardEventSource: source, virtualKey: key?.keyCode ?? 0, keyDown: keyDown) else { continue }
                     event.flags = []
+                    if key?.shift == true { event.flags.insert(.maskShift) }
+                    if key?.option == true { event.flags.insert(.maskAlternate) }
                     event.setIntegerValueField(.eventSourceUserData, value: dictationEventTag)
-                    if keyDown { event.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: pointer) }
+                    if keyDown { event.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: pointer) }
                     event.post(tap: .cghidEventTap)
                 }
             }
