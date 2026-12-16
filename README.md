@@ -14,7 +14,7 @@
 </p>
 
 <p align="center">
-  <img alt="macOS" src="https://img.shields.io/badge/macOS-Hammerspoon-1f2937">
+  <img alt="macOS" src="https://img.shields.io/badge/macOS-13%2B-1f2937">
   <img alt="Swift" src="https://img.shields.io/badge/recorder-Swift%20%2B%20AudioQueue-f05138">
   <img alt="whisper.cpp" src="https://img.shields.io/badge/engine-whisper.cpp-4b5563">
   <img alt="License" src="https://img.shields.io/badge/license-MIT-16a34a">
@@ -38,50 +38,32 @@ here in case it's useful to you too.
 - **Only the words you said.** Whisper's `[BLANK_AUDIO]`, `(laughs)`, `*breathes*`, `♪ lyrics ♪` and speaker
   dashes are stripped.
 
-## How fast
+## Install
 
-Measured with the remote backend on real recordings of my voice. Transcription times cover the period after you release the key.
-
-| | Result |
-|---|---|
-| Key press → first waveform bar | **240–350 ms** |
-| Mic sample → bar on screen | **~40 ms** (24 ms audio buffer + ~2 ms IPC + one frame) |
-| 15 s of speech, `base.en` | **~2–5 s** |
-| 72 s of speech, `base.en` | **6.5 s** (vs 20–22 s on `large-v3-turbo`) |
-
-## How it works
-
-```mermaid
-flowchart LR
-    K["right ⌘ held<br/>(Hammerspoon eventtap)"] --> R["record-mic<br/>Swift · AudioQueue · 512-frame buffers"]
-    R -- "RMS levels over stdout<br/>~94 per second" --> O["Overlay pill<br/>noise gate + fast attack"]
-    R -- "Full take or speech segments" --> T["host-transcribe.py"]
-    T -- "16 kHz WAV" --> W[("whisper.cpp<br/>local or remote")]
-    W -- text --> F["Non-speech filter"]
-    F --> C["Clipboard + keystrokes<br/>at the cursor"]
-```
-
-| File | Role |
-|---|---|
-| `hammerspoon-dictate.lua` | Hotkey, state machine (idle → starting → recording → stopping), overlay, menu bar, 180 s watchdog |
-| `record-mic.swift` | Low-latency mic capture with AudioQueue, streams RMS levels for the waveform |
-| `dictate.sh` | `record` / `stop` / `models` / `model [name]` / `last`, with a lock so takes can't overlap |
-| `host-transcribe.py` | Segments speech, runs either Whisper backend, filters non-speech text |
-| `install.sh` | Checks dependencies, verifies the default model, compiles the recorder, and installs the Hammerspoon integration |
-| `selfcheck.sh`, `test-waveform.lua`, `measure-waveform.sh` | End-to-end check, waveform unit test, per-stage latency measurement |
-
-## Setup
-
-On macOS, install the Xcode command line tools with `xcode-select --install` if needed. The installer uses
-[Homebrew](https://brew.sh/) to get whisper.cpp or Hammerspoon when they're missing.
+Best Dictation runs on macOS 13 or later. With Xcode Command Line Tools and
+[Homebrew](https://brew.sh/) available, download this repository and run the installer.
 
 ```bash
-git clone https://github.com/pi0neerpat/best-dictation.git && cd best-dictation && ./install.sh
+git clone https://github.com/pi0neerpat/best-dictation.git
+cd best-dictation
+./install.sh
 ```
 
-In System Settings → Privacy & Security, allow Hammerspoon under Microphone and Accessibility. Open Hammerspoon
-or reload its config, click into any text field, and hold right ⌘. The rocket microphone in the menu bar opens
-the model picker.
+The installer reuses whisper.cpp if installed, downloads and verifies the default model, and
+installs **BestDictation.app** in **~/Applications**. It uses a prebuilt bundle beside the
+installer when present and otherwise builds and ad-hoc signs the app with Swift. If you're
+upgrading from the Hammerspoon version, the installer offers to remove its old standalone
+`require("best-dictation")` line. Reload any Hammerspoon config you change to release the old
+shortcut.
+
+On first launch, grant Best Dictation **Microphone** access for voice capture and
+**Accessibility** access for the Right Command shortcut and typing at the cursor. Both are
+under **System Settings → Privacy & Security**. Quit and reopen the app after granting
+Accessibility. macOS requires you to re-grant it after rebuilding an ad-hoc signed app.
+
+Click into a text field, then hold **Right Command** on its own and speak. Release to
+finish. The menu bar rocket opens the Streaming, Backend, Model, Last latency, Open at
+Login, and Quit controls.
 
 <p>
   <img src="docs/icon-previews/menubar-2x-light.png" alt="Rocket microphone in a light menu bar">
@@ -90,10 +72,12 @@ the model picker.
 
 ### Models and backends
 
-**Local is the default.** Your Mac transcribes the audio with whisper.cpp. The installer downloads
-`ggml-base.en.bin` to `~/.local/share/best-dictation/models/`. Add other compatible `ggml-*.bin` files from
-[the whisper.cpp model repository](https://huggingface.co/ggerganov/whisper.cpp/tree/main) to that directory.
-The menu lists the models installed there.
+**Local is the default.** The app transcribes on your Mac with a whisper.cpp server bound to
+localhost when `whisper-server` is available. It can also use `whisper-cli` directly. The installer
+places `ggml-base.en.bin` in `~/.local/share/best-dictation/models/`. Add compatible
+`ggml-*.bin` files from the [whisper.cpp model repository](https://huggingface.co/ggerganov/whisper.cpp/tree/main)
+to that directory to make them available in the menu. In Streaming mode, the app starts
+transcribing segments as you speak and delivers them in order.
 
 | Model | Trade-off |
 |---|---|
@@ -102,16 +86,25 @@ The menu lists the models installed there.
 | `ggml-small.en` | More accurate English model, with more memory and compute |
 | `ggml-large-v3-turbo-q5_0` | Quantized multilingual model, with higher memory and compute needs than base |
 
-**Remote is opt-in.** I use it from a macOS VM and send takes to my host Mac's GPU. It requires the host-media
-Whisper job API (port 8781), its authenticated VM client, the VMShare mount, and `ffmpeg`. For this setup, the
-menu lists the supported host models, including fast models staged under `VMShare/.dictate/models/`.
+**Remote is opt-in.** I use it from a macOS VM to send takes to my host Mac's GPU. It
+requires the host-media Whisper job API, usually on port 8781, and the VMShare mount at
+`/Volumes/My Shared Files/VMShare`. The app reads the `whisper_url` and `token` keys from the
+existing `.host-media/client.json` on that share and stages recordings in `.dictate/`.
+Models staged under `.dictate/models/` can be used by the host. Select **Remote** in
+the Backend menu to use this setup.
+
+### Check a recording from Terminal
+
+The bundle's executable can transcribe a WAV without starting the menu bar app or
+requesting microphone or Accessibility permissions. Add `--stream` to run the segmenter
+over the file before transcription.
 
 ```bash
-~/.local/share/best-dictation/live/dictate.sh backend remote
-~/.local/share/best-dictation/live/dictate.sh backend local
+~/Applications/BestDictation.app/Contents/MacOS/BestDictation --transcribe sample.wav --stream
 ```
 
-The commands save the choice to `~/.local/share/best-dictation/backend`. The next transcription uses that choice.
+Run `swift test` from the source directory to check pause detection, long speech cuts,
+and transcript cleanup.
 
 ## Built with AI agents
 

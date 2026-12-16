@@ -1,3 +1,6 @@
 .debug/
 .DS_Store
 *.part
+
+.build/
+/BestDictation.app/
