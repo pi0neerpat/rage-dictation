@@ -1,46 +1,17 @@
-<p align="center">
-  <img src="docs/icon.png" alt="Best Dictation rocket microphone" width="144">
-</p>
+# Rage Dictation
 
-<p align="center">
-  <img src="docs/hero.svg" alt="Best Dictation: hold right Command, speak, release, and the text is typed at your cursor" width="100%">
-</p>
+Get your thoughts into the AI prompt. Now.
 
-<h1 align="center">Best Dictation</h1>
+![Hold a key to dictate into the AI prompt.](docs/rage-hero.png)
 
-<p align="center">
-  <b>Hold a key, talk, let go. Your words appear wherever the cursor is.</b><br>
-  A free, open-source push-to-talk dictation tool for macOS, powered by whisper.cpp.
-</p>
-
-<p align="center">
-  <img alt="macOS" src="https://img.shields.io/badge/macOS-13%2B-1f2937">
-  <img alt="Swift" src="https://img.shields.io/badge/recorder-Swift%20%2B%20AudioQueue-f05138">
-  <img alt="whisper.cpp" src="https://img.shields.io/badge/engine-whisper.cpp-4b5563">
-  <img alt="License" src="https://img.shields.io/badge/license-MIT-16a34a">
-</p>
-
----
-
-I wanted dictation that gets out of the way: one key, no app window, no subscription, and no sending my voice to
-someone else's cloud. So I built it for myself. It's small, it works the way I use my computer every day, and it's
-here in case it's useful to you too.
-
-## What it does
-
-- **Hold right ⌘ to talk, release to type.** The transcript is typed at the cursor in any app: editor, browser,
-  chat, terminal.
-- **Always copied to the clipboard as well,** so nothing is lost if focus wasn't in a text field.
-- **A live waveform pill** at the bottom of the screen shows the mic is really picking you up, then switches to
-  "Transcribing…", then disappears when the text lands.
-- **Menu bar model picker** to trade speed for accuracy. The menu also lets you toggle streaming, which starts
-  transcribing during pauses while you hold right ⌘.
-- **Only the words you said.** Whisper's `[BLANK_AUDIO]`, `(laughs)`, `*breathes*`, `♪ lyrics ♪` and speaker
-  dashes are stripped.
+- **One key.** Hold Right ⌘, talk, let go. Your words land at the cursor. With streaming on, they land during pauses.
+- **Set up once.** Download the model and grant mic and Accessibility access.
+- **Free and local.** Runs on your Mac. No account. Works offline after setup.
+- **See it listening.** A live waveform moves with your voice.
 
 ## Install
 
-Best Dictation runs on macOS 13 or later. With Xcode Command Line Tools and
+Rage Dictation runs on macOS 13 or later. With Xcode Command Line Tools and
 [Homebrew](https://brew.sh/) available, download this repository and run the installer.
 
 ```bash
@@ -50,31 +21,30 @@ cd best-dictation
 ```
 
 The installer reuses whisper.cpp if installed, downloads and verifies the default model, and
-installs **BestDictation.app** in **~/Applications**. It uses a prebuilt bundle beside the
+installs **RageDictation.app** in **~/Applications**. It uses a prebuilt bundle beside the
 installer when present and otherwise builds and ad-hoc signs the app with Swift. If you're
 upgrading from the Hammerspoon version, the installer offers to remove its old standalone
 `require("best-dictation")` line. Reload any Hammerspoon config you change to release the old
 shortcut.
 
-On first launch, grant Best Dictation **Microphone** access for voice capture and
+Quit the native Best Dictation app before upgrading. The installer imports its models and
+dictation settings, keeps any existing Rage Dictation settings, and removes the old app.
+Grant macOS permissions for Rage Dictation and turn on **Open at Login** if you used it before.
+
+On first launch, grant Rage Dictation **Microphone** access for voice capture and
 **Accessibility** access for the Right Command shortcut and typing at the cursor. Both are
 under **System Settings → Privacy & Security**. Quit and reopen the app after granting
 Accessibility. macOS requires you to re-grant it after rebuilding an ad-hoc signed app.
 
 Click into a text field, then hold **Right Command** on its own and speak. Release to
-finish. The menu bar rocket opens the Streaming, Backend, Model, Last latency, Open at
-Login, and Quit controls.
-
-<p>
-  <img src="docs/icon-previews/menubar-2x-light.png" alt="Rocket microphone in a light menu bar">
-  <img src="docs/icon-previews/menubar-2x-dark.png" alt="Rocket microphone in a dark menu bar">
-</p>
+finish. The full transcript is also copied to your clipboard. Click the menu bar icon to
+change the backend or model, toggle streaming or Open at Login, check latency, or quit.
 
 ### Models and backends
 
 **Local is the default.** The app transcribes on your Mac with a whisper.cpp server bound to
 localhost when `whisper-server` is available. It can also use `whisper-cli` directly. The installer
-places `ggml-base.en.bin` in `~/.local/share/best-dictation/models/`. Add compatible
+places `ggml-base.en.bin` in `~/.local/share/rage-dictation/models/`. Add compatible
 `ggml-*.bin` files from the [whisper.cpp model repository](https://huggingface.co/ggerganov/whisper.cpp/tree/main)
 to that directory to make them available in the menu. In Streaming mode, the app starts
 transcribing segments as you speak and delivers them in order.
@@ -100,7 +70,7 @@ requesting microphone or Accessibility permissions. Add `--stream` to run the se
 over the file before transcription.
 
 ```bash
-~/Applications/BestDictation.app/Contents/MacOS/BestDictation --transcribe sample.wav --stream
+~/Applications/RageDictation.app/Contents/MacOS/RageDictation --transcribe sample.wav --stream
 ```
 
 Run `swift test` from the source directory to check pause detection, long speech cuts,

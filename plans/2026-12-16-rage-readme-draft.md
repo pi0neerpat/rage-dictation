@@ -2,7 +2,7 @@
 
 One key to get words on screen.
 
-![Rage Dictation types at your cursor and shows a live waveform while you speak.](docs/rage-hero.svg)
+![Rage Dictation types at your cursor and shows a live waveform while you speak.](../docs/rage-hero.png)
 
 - **Hold Right Command. Speak. Let go.** Your words go where your cursor is.
 - **See words land as you talk.** With streaming on, words land during pauses.

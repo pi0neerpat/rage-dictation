@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" role="img" aria-labelledby="title">
+  <title id="title">Rage Dictation</title>
+  <defs>
+    <linearGradient id="case" x2="82%" y2="100%">
+      <stop stop-color="hsl(75, 65%, 19%)"/>
+      <stop offset="1" stop-color="hsl(75, 65%, 7%)"/>
+    </linearGradient>
+    <linearGradient id="mark" x2="76%" y2="100%">
+      <stop stop-color="hsl(75, 100%, 86%)"/>
+      <stop offset="1" stop-color="hsl(75, 90%, 61%)"/>
+    </linearGradient>
+  </defs>
+  <rect x="52" y="52" width="920" height="920" rx="205" fill="url(#case)"/>
+  <rect x="61" y="61" width="902" height="902" rx="196" fill="none" stroke="hsl(75, 65%, 71%)" stroke-opacity=".27" stroke-width="3"/>
+  <g transform="translate(141 92) scale(45)" fill="url(#mark)" stroke="url(#mark)">
+    <g transform="translate(.35 0) rotate(24 10.5 9)">
+      <rect x="8.25" y="1.7" width="4.5" height="9" rx="2.25" stroke="none"/>
+      <path d="M6.3 9a4.2 4.2 0 0 0 8.4 0m-4.2 4.2v2.4m-2.1 0h4.2" fill="none" stroke-width="1.65" stroke-linecap="round"/>
+    </g>
+    <path d="M2.75 5.85h2.45M1.5 9h2.75" fill="none" stroke-width="1.55" stroke-linecap="round"/>
+  </g>
+</svg>

@@ -11,7 +11,7 @@ public enum Transcriber {
 
     public static func transcribe(samples: [Float], sampleRate: Int, backend: Backend, model: String,
                                   stateDirectory: URL) throws -> (text: String, elapsed: TimeInterval) {
-        let wav = FileManager.default.temporaryDirectory.appendingPathComponent("best-dictation-\(UUID().uuidString).wav")
+        let wav = FileManager.default.temporaryDirectory.appendingPathComponent("rage-dictation-\(UUID().uuidString).wav")
         defer { try? FileManager.default.removeItem(at: wav) }
         try writeWAV(samples: samples, sampleRate: sampleRate, to: wav)
         return try transcribeNormalized(wav: wav, backend: backend, model: model, stateDirectory: stateDirectory)
@@ -54,7 +54,7 @@ public enum Transcriber {
     }
 
     private static func transcribeWithCLI(wav: URL, model: URL, cli: URL) throws -> (text: String, elapsed: TimeInterval) {
-        let outputDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("best-dictation-\(UUID().uuidString)", isDirectory: true)
+        let outputDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("rage-dictation-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: outputDirectory) }
         let outputPrefix = outputDirectory.appendingPathComponent("transcript").path
@@ -76,7 +76,7 @@ public enum Transcriber {
     }
 
     private static func transcribeWithServer(wav: URL, endpoint: LocalWhisperServer.Endpoint) throws -> String {
-        let boundary = "----BestDictation\(UUID().uuidString)"
+        let boundary = "----RageDictation\(UUID().uuidString)"
         var body = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\n".utf8)
         body.append(try Data(contentsOf: wav))
         body.append(Data("\r\n--\(boundary)--\r\n".utf8))

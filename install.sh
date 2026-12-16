@@ -3,7 +3,7 @@ set -euo pipefail
 
 usage() {
   echo "Usage: $0 [--dry-run | --build-app]"
-  echo '  --build-app   Build a signed BestDictation.app in the source directory.'
+  echo '  --build-app   Build a signed RageDictation.app in the source directory.'
 }
 
 case ${1:-} in
@@ -14,20 +14,24 @@ esac
 if [[ $# -gt 1 ]]; then usage >&2; exit 2; fi
 mode=${1:-}
 if [[ $(uname -s) != Darwin ]]; then
-  echo "Best Dictation requires macOS 13 or later." >&2
+  echo "Rage Dictation requires macOS 13 or later." >&2
   exit 1
 fi
 version=$(sw_vers -productVersion)
 if [[ ${version%%.*} -lt 13 ]]; then
-  echo "Best Dictation requires macOS 13 or later." >&2
+  echo "Rage Dictation requires macOS 13 or later." >&2
   exit 1
 fi
 
 export PATH="$PATH:/opt/homebrew/bin:/usr/local/bin"
 source_dir=$(cd -- "$(dirname "$0")" && pwd)
-prebuilt=$source_dir/BestDictation.app
-app=$HOME/Applications/BestDictation.app
-state=${DICTATE_DIR:-$HOME/.local/share/best-dictation}
+prebuilt=$source_dir/RageDictation.app
+app=$HOME/Applications/RageDictation.app
+old_app=$HOME/Applications/BestDictation.app
+old_state=$HOME/.local/share/best-dictation
+old_preferences=$HOME/Library/Preferences/com.pi0neerpat.best-dictation.plist
+new_preferences=$HOME/Library/Preferences/com.pi0neerpat.rage-dictation.plist
+state=${DICTATE_DIR:-$HOME/.local/share/rage-dictation}
 models=$state/models
 model=$models/ggml-base.en.bin
 sha=a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002
@@ -35,10 +39,14 @@ config=$HOME/.hammerspoon/init.lua
 legacy="^[[:space:]]*require[[:space:]]*\\([[:space:]]*('best-dictation'|\"best-dictation\")[[:space:]]*\\)[[:space:]]*$"
 build=
 stage=
+preference_stage=
+model_stage=
 download=
 cleanup() {
   if [[ -n $build ]]; then rm -rf -- "$build"; fi
   if [[ -n $download ]]; then rm -rf -- "$download"; fi
+  if [[ -n $preference_stage ]]; then rm -f -- "$preference_stage"; fi
+  if [[ -n $model_stage ]]; then rm -f -- "$model_stage"; fi
   if [[ -n $stage ]]; then
     if [[ -e $stage/previous.app && ! -e $app ]]; then
       mv -- "$stage/previous.app" "$app" || { echo "Previous app kept in $stage" >&2; return; }
@@ -57,16 +65,16 @@ build_app() {
     echo 'Install the Swift tools with: xcode-select --install' >&2
     exit 1
   fi
-  build=$(mktemp -d "${TMPDIR:-/tmp}/best-dictation-build.XXXXXX")
-  local bundle=$build/BestDictation.app
+  build=$(mktemp -d "${TMPDIR:-/tmp}/rage-dictation-build.XXXXXX")
+  local bundle=$build/RageDictation.app
   mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
-  swift build --package-path "$source_dir" -c release --product BestDictation
+  swift build --package-path "$source_dir" -c release --product RageDictation
   local bin
   bin=$(swift build --package-path "$source_dir" -c release --show-bin-path)
-  cp "$bin/BestDictation" "$bundle/Contents/MacOS/"
+  cp "$bin/RageDictation" "$bundle/Contents/MacOS/"
   cp "$source_dir/Info.plist" "$bundle/Contents/"
-  cp "$source_dir/docs/best-dictation.icns" "$bundle/Contents/Resources/AppIcon.icns"
-  cp "$source_dir/docs/menubar-template.tiff" "$bundle/Contents/Resources/"
+  cp "$source_dir/docs/rage-dictation.icns" "$bundle/Contents/Resources/AppIcon.icns"
+  cp "$source_dir/docs/rage-menu-template.tiff" "$bundle/Contents/Resources/"
   codesign --force --sign - "$bundle"
   codesign --verify --strict "$bundle"
 }
@@ -82,11 +90,17 @@ if [[ $mode == --dry-run ]]; then
     echo 'Install whisper.cpp with Homebrew.'
   fi
   if verified_model "$model"; then echo "Reuse verified model at $model."
+  elif verified_model "$old_state/models/ggml-base.en.bin"; then echo "Reuse verified old model from $old_state/models."
   else echo "Download and verify $model."
   fi
-  if [[ -x $prebuilt/Contents/MacOS/BestDictation ]]; then echo 'Use the prebuilt app.'
+  if [[ -x $prebuilt/Contents/MacOS/RageDictation ]]; then echo 'Use the prebuilt app.'
   else echo 'Build and ad-hoc sign the Swift app.'
   fi
+  if [[ -e $old_app ]]; then echo "Replace verified old app $old_app."; fi
+  if [[ -d $old_state && $state == "$HOME/.local/share/rage-dictation" ]]; then
+    echo "Migrate missing models from $old_state/models after installation."
+  fi
+  if [[ -f $old_preferences ]]; then echo "Merge missing settings from $old_preferences."; fi
   if has_legacy_require; then echo "Offer to remove the Best Dictation require from $config."; fi
   echo "Install and launch $app."
   exit 0
@@ -98,19 +112,30 @@ if [[ $mode == --build-app ]]; then
     exit 1
   fi
   build_app
-  ditto "$build/BestDictation.app" "$prebuilt"
+  ditto "$build/RageDictation.app" "$prebuilt"
   echo "$prebuilt"
   exit 0
 fi
 
-if [[ -e $app || -L $app ]]; then
-  bundle_id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null || true)
-  if [[ -L $app || $bundle_id != com.pi0neerpat.best-dictation ]]; then
-    echo "Move the existing $app before installing." >&2
+if [[ -e $old_app || -L $old_app ]]; then
+  old_bundle_id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$old_app/Contents/Info.plist" 2>/dev/null || true)
+  if [[ -L $old_app || $old_bundle_id != com.pi0neerpat.best-dictation ]]; then
+    echo "Move the existing $old_app before installing." >&2
     exit 1
   fi
   if pgrep -f 'BestDictation[.]app/Contents/MacOS/BestDictation' >/dev/null; then
     echo 'Quit Best Dictation before installing the update.' >&2
+    exit 1
+  fi
+fi
+if [[ -e $app || -L $app ]]; then
+  bundle_id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null || true)
+  if [[ -L $app || $bundle_id != com.pi0neerpat.rage-dictation ]]; then
+    echo "Move the existing $app before installing." >&2
+    exit 1
+  fi
+  if pgrep -f 'RageDictation[.]app/Contents/MacOS/RageDictation' >/dev/null; then
+    echo 'Quit Rage Dictation before installing the update.' >&2
     exit 1
   fi
 fi
@@ -127,14 +152,21 @@ if ! command -v whisper-server >/dev/null && ! command -v whisper-cli >/dev/null
 fi
 if ! verified_model "$model"; then
   mkdir -p "$models"
-  download=$(mktemp -d "$models/download.XXXXXX")
-  curl -fLsS --retry 2 -o "$download/ggml-base.en.bin" \
-    https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin
-  if ! verified_model "$download/ggml-base.en.bin"; then
-    echo 'The downloaded Whisper model failed SHA-256 verification.' >&2
-    exit 1
+  if verified_model "$old_state/models/ggml-base.en.bin"; then
+    model_stage=$(mktemp "$models/.ggml-base.en.bin.XXXXXX")
+    cp -p "$old_state/models/ggml-base.en.bin" "$model_stage"
+    mv -f "$model_stage" "$model"
+    model_stage=
+  else
+    download=$(mktemp -d "$models/download.XXXXXX")
+    curl -fLsS --retry 2 -o "$download/ggml-base.en.bin" \
+      https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin
+    if ! verified_model "$download/ggml-base.en.bin"; then
+      echo 'The downloaded Whisper model failed SHA-256 verification.' >&2
+      exit 1
+    fi
+    mv -f -- "$download/ggml-base.en.bin" "$model"
   fi
-  mv -f -- "$download/ggml-base.en.bin" "$model"
 fi
 for tool in whisper-server whisper-cli; do
   if path=$(type -P "$tool"); then
@@ -145,18 +177,50 @@ for tool in whisper-server whisper-cli; do
   fi
 done
 
-if [[ -x $prebuilt/Contents/MacOS/BestDictation ]]; then
+if [[ -x $prebuilt/Contents/MacOS/RageDictation ]]; then
   bundle=$prebuilt
 else
   build_app
-  bundle=$build/BestDictation.app
+  bundle=$build/RageDictation.app
 fi
 mkdir -p "$HOME/Applications"
-stage=$(mktemp -d "$HOME/Applications/.best-dictation.XXXXXX")
-ditto "$bundle" "$stage/BestDictation.app"
-codesign --verify --strict "$stage/BestDictation.app"
+stage=$(mktemp -d "$HOME/Applications/.rage-dictation.XXXXXX")
+ditto "$bundle" "$stage/RageDictation.app"
+codesign --verify --strict "$stage/RageDictation.app"
 if [[ -e $app ]]; then mv -- "$app" "$stage/previous.app"; fi
-mv -- "$stage/BestDictation.app" "$app"
+mv -- "$stage/RageDictation.app" "$app"
+
+if [[ -d $old_state && $state == "$HOME/.local/share/rage-dictation" ]]; then
+  mkdir -p "$state/models"
+  for old_model in "$old_state"/models/ggml-*.bin; do
+    [[ -f $old_model ]] || continue
+    if [[ ! -e $state/models/${old_model##*/} ]]; then
+      model_stage=$(mktemp "$state/models/.${old_model##*/}.XXXXXX")
+      cp -p "$old_model" "$model_stage"
+      mv "$model_stage" "$state/models/${old_model##*/}"
+      model_stage=
+    fi
+  done
+fi
+if [[ -f $old_preferences ]]; then
+  mkdir -p "$(dirname "$new_preferences")"
+  preference_stage=$(mktemp "$(dirname "$new_preferences")/.rage-preferences.XXXXXX")
+  if [[ -f $new_preferences ]]; then cp -p "$new_preferences" "$preference_stage"
+  else cp -p "$old_preferences" "$preference_stage"; fi
+  for key in backend model.local model.remote streaming last; do
+    if /usr/libexec/PlistBuddy -c "Print :$key" "$old_preferences" >/dev/null 2>&1 &&
+       ! /usr/libexec/PlistBuddy -c "Print :$key" "$preference_stage" >/dev/null 2>&1; then
+      value=$(/usr/libexec/PlistBuddy -c "Print :$key" "$old_preferences")
+      case $key in
+        streaming) /usr/libexec/PlistBuddy -c "Add :$key bool $value" "$preference_stage" ;;
+        *) /usr/libexec/PlistBuddy -c "Add :$key string $value" "$preference_stage" ;;
+      esac
+    fi
+  done
+  mv -f "$preference_stage" "$new_preferences"
+  echo 'Migrated Rage Dictation settings. Re-enable Open at Login and grant permissions to Rage Dictation.'
+fi
+if [[ -e $old_app ]]; then rm -rf -- "$old_app"; fi
 
 if [[ -t 0 ]] && has_legacy_require; then
   read -r -p "Remove the old Best Dictation require from $config? [y/N] " answer || answer=

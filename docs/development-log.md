@@ -1,4 +1,4 @@
-# Development log: the spec the agents built from
+# Rage Dictation development log
 
 This is the working spec I handed to coding agents, kept verbatim. Each `vN` section was appended after I used the previous build and found something wrong. It references my homelab (an alto voice agent, a T480s server, the host-media service), which is not part of this repo.
 

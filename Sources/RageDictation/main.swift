@@ -9,17 +9,17 @@ import ApplicationServices
 
 private let rightCommandDeviceMask: UInt64 = 0x10
 private let leftCommandDeviceMask: UInt64 = 0x08
-private let dictationEventTag: Int64 = 0x4265737444696374
+private let dictationEventTag: Int64 = 0x5261676544696374
 
 private let stateDirectory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["DICTATE_DIR"] ??
-    FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share/best-dictation").path, isDirectory: true)
+    FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share/rage-dictation").path, isDirectory: true)
 
 @main
-struct BestDictation {
+struct RageDictation {
     static func main() {
         if CommandLine.arguments.contains("--transcribe") {
             guard CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--transcribe" else {
-                fputs("Usage: BestDictation --transcribe audio.wav [--stream] [--backend local|remote] [--model name]\n", stderr)
+                fputs("Usage: RageDictation --transcribe audio.wav [--stream] [--backend local|remote] [--model name]\n", stderr)
                 exit(2)
             }
             let status = transcribeFile(URL(fileURLWithPath: CommandLine.arguments[2]),
@@ -84,7 +84,7 @@ struct BestDictation {
             }
             return 0
         } catch {
-            fputs("Best Dictation: \(error)\n", stderr)
+            fputs("Rage Dictation: \(error)\n", stderr)
             return 1
         }
     }
@@ -104,8 +104,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var item: NSStatusItem!
     private var hotkey: Any?
     private var audioQueue: AudioQueueRef?
-    private let callbackQueue = DispatchQueue(label: "best-dictation.capture")
-    private let streamQueue = DispatchQueue(label: "best-dictation.transcription")
+    private let callbackQueue = DispatchQueue(label: "rage-dictation.capture")
+    private let streamQueue = DispatchQueue(label: "rage-dictation.transcription")
     private var transcript: [String] = []
     private var lastWaveUpdate = 0.0
     private var waveNoiseFloor = -45.0
@@ -147,12 +147,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = item.button {
-            let icon = Bundle.main.url(forResource: "menubar-template", withExtension: "tiff")
+            let icon = Bundle.main.url(forResource: "rage-menu-template", withExtension: "tiff")
             if let icon, let image = NSImage(contentsOf: icon) {
                 image.isTemplate = true
                 button.image = image
-            } else { button.title = "Dictate" }
-            button.toolTip = "Best Dictation"
+            } else { button.title = "Rage Dictation" }
+            button.toolTip = "Rage Dictation"
         }
         item.menu = makeMenu()
         if !CommandLine.arguments.contains("--no-hotkey") {
@@ -194,7 +194,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(login)
         menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "Quit", action: #selector(quit), keyEquivalent: "q"))
+        menu.addItem(NSMenuItem(title: "Quit Rage Dictation", action: #selector(quit), keyEquivalent: "q"))
         menu.items.forEach { $0.target = self }
         return menu
     }
@@ -236,12 +236,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func requestPermissions() {
         AVCaptureDevice.requestAccess(for: .audio) { granted in
-            if !granted { DispatchQueue.main.async { self.showError("Microphone access required", detail: "Enable Best Dictation in System Settings → Privacy & Security → Microphone.") } }
+            if !granted { DispatchQueue.main.async { self.showError("Microphone access required", detail: "Enable Rage Dictation in System Settings → Privacy & Security → Microphone.") } }
         }
         if !AXIsProcessTrusted() {
             let alert = NSAlert()
             alert.messageText = "Accessibility access required"
-            alert.informativeText = "Enable Best Dictation in System Settings → Privacy & Security → Accessibility to type transcripts at the cursor."
+            alert.informativeText = "Enable Rage Dictation in System Settings → Privacy & Security → Accessibility to type transcripts at the cursor."
             alert.addButton(withTitle: "Open System Settings")
             alert.addButton(withTitle: "Later")
             if alert.runModal() == .alertFirstButtonReturn {
