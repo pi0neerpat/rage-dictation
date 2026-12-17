@@ -18,9 +18,6 @@ private let stateDirectory = URL(fileURLWithPath: ProcessInfo.processInfo.enviro
 struct RageDictation {
     static func main() {
         signal(SIGPIPE, SIG_IGN)
-        if CommandLine.arguments.contains("--vm-receiver") {
-            runVMReceiver()
-        }
         if CommandLine.arguments.contains("--transcribe") {
             guard CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--transcribe" else {
                 fputs("Usage: RageDictation --transcribe audio.wav [--stream] [--backend local|remote] [--model name]\n", stderr)
@@ -98,42 +95,6 @@ struct RageDictation {
         return CommandLine.arguments[index + 1]
     }
 
-    private static func runVMReceiver() -> Never {
-        let host = value("--host") ?? VMBridge.defaultHost
-        let port: UInt16
-        if let rawPort = value("--port") {
-            guard let parsed = UInt16(rawPort), parsed > 0 else {
-                fputs("Rage Dictation VM receiver: invalid --port \(rawPort)\n", stderr)
-                exit(2)
-            }
-            port = parsed
-        } else {
-            port = VMBridge.defaultPort
-        }
-        if !AXIsProcessTrusted() {
-            fputs("Rage Dictation VM receiver: Accessibility access is not enabled yet. Enable Rage Dictation in System Settings → Privacy & Security → Accessibility.\n", stderr)
-        }
-        fputs("Rage Dictation VM receiver: connecting to \(host):\(port)\n", stderr)
-        let client = VMBridgeClient(host: host, port: port) { text in
-            DispatchQueue.main.async { UnicodeTyper.type(text) }
-        }
-        var signalSources: [DispatchSourceSignal] = []
-        for sig in [SIGINT, SIGTERM] {
-            signal(sig, SIG_IGN)
-            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
-            source.setEventHandler {
-                client.stop()
-                exit(0)
-            }
-            source.resume()
-            signalSources.append(source)
-        }
-        client.start()
-        withExtendedLifetime((client, signalSources)) {
-            RunLoop.main.run()
-        }
-        exit(0)
-    }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
@@ -145,6 +106,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var item: NSStatusItem!
     private let statusMenu = NSMenu()
     private var hotkey: Any?
+    private var eventTap: CFMachPort?
+    private var eventTapSource: CFRunLoopSource?
+    private var hotkeyUpgradeTimer: Timer?
     private var audioQueue: AudioQueueRef?
     private let callbackQueue = DispatchQueue(label: "rage-dictation.capture")
     private let streamQueue = DispatchQueue(label: "rage-dictation.transcription")
@@ -169,7 +133,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var takeBackend: Backend = .local
     private var takeModel = ModelCatalog.defaultModelName
     private var takeStreaming = true
-    private var vmBridge: VMBridgeServer?
     private let downloader = ModelDownloader()
     private var modelMenuItems: [String: NSMenuItem] = [:]
     private var downloadError: String?
@@ -190,7 +153,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return ModelCatalog.resolveInitialLocalModel(savedName: defaults.string(forKey: "model.local"), modelsDir: modelsDirectory)
     }
     private var streaming: Bool { defaults.object(forKey: "streaming") as? Bool ?? true }
-    private var vmBridgeEnabled: Bool { defaults.bool(forKey: "vmBridgeEnabled") }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -202,7 +164,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             } else { button.title = "Rage Dictation" }
             button.toolTip = "Rage Dictation"
         }
-        updateVMBridge()
         statusMenu.delegate = self
         populateMenu(statusMenu)
         item.menu = statusMenu
@@ -214,8 +175,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         downloader.cancel()
-        vmBridge?.stop()
-        vmBridge = nil
+        stopHotkeyMonitoring()
         DispatchQueue.global(qos: .userInitiated).async {
             Transcriber.stopLocalServer()
             DispatchQueue.main.async { sender.reply(toApplicationShouldTerminate: true) }
@@ -225,8 +185,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         downloader.cancel()
-        vmBridge?.stop()
-        vmBridge = nil
+        stopHotkeyMonitoring()
     }
 
     func menuWillOpen(_ menu: NSMenu) {
@@ -257,14 +216,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let stream = NSMenuItem(title: "Streaming", action: #selector(toggleStreaming), keyEquivalent: "")
         stream.state = streaming ? .on : .off
         menu.addItem(stream)
-        let bridgeTitle = vmBridgeEnabled && (vmBridge?.isConnected == true)
-            ? "VM Bridge (Tart) — Connected"
-            : "VM Bridge (Tart)"
-        let bridgeItem = NSMenuItem(title: bridgeTitle, action: #selector(toggleVMBridge), keyEquivalent: "")
-        bridgeItem.state = vmBridgeEnabled ? .on : .off
-        menu.addItem(bridgeItem)
         menu.addItem(NSMenuItem(title: "Backend", action: nil, keyEquivalent: ""))
-        for choice in [Backend.local, .remote] {
+        let backends: [Backend] = FileManager.default.fileExists(atPath: "/Volumes/My Shared Files/VMShare/.host-media/client.json")
+            ? [.local, .remote] : [.local]
+        for choice in backends {
             let option = NSMenuItem(title: choice == .local ? "Local Whisper" : "Remote Whisper", action: #selector(selectBackend(_:)), keyEquivalent: "")
             option.representedObject = choice.rawValue
             option.state = backend == choice ? .on : .off
@@ -336,25 +291,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         endRecording()
     }
     @objc private func toggleStreaming() { defaults.set(!streaming, forKey: "streaming"); refreshMenu() }
-    @objc private func toggleVMBridge() {
-        defaults.set(!vmBridgeEnabled, forKey: "vmBridgeEnabled")
-        updateVMBridge()
-        refreshMenu()
-    }
-    private func updateVMBridge() {
-        if vmBridgeEnabled {
-            if vmBridge == nil {
-                let server = VMBridgeServer { [weak self] _ in
-                    self?.refreshMenu()
-                }
-                server.start()
-                vmBridge = server
-            }
-        } else {
-            vmBridge?.stop()
-            vmBridge = nil
-        }
-    }
     @objc private func selectBackend(_ sender: NSMenuItem) { defaults.set(sender.representedObject as? String, forKey: "backend"); refreshMenu() }
     @objc private func selectModel(_ sender: NSMenuItem) {
         guard let name = sender.representedObject as? String else { return }
@@ -410,27 +346,102 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func quit() { NSApp.terminate(nil) }
 
     private func installHotkey() {
+        guard !installEventTap() else { return }
+        installFallbackHotkeyMonitor()
+        hotkeyUpgradeTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
+            guard let self, AXIsProcessTrusted(), self.installEventTap() else { return }
+            timer.invalidate()
+            self.hotkeyUpgradeTimer = nil
+            if let hotkey = self.hotkey { NSEvent.removeMonitor(hotkey); self.hotkey = nil }
+        }
+    }
+
+    private func installEventTap() -> Bool {
+        let mask = (1 << CGEventType.flagsChanged.rawValue)
+            | (1 << CGEventType.keyDown.rawValue)
+            | (1 << CGEventType.keyUp.rawValue)
+        for location: CGEventTapLocation in [.cghidEventTap, .cgSessionEventTap] {
+            guard let tap = CGEvent.tapCreate(tap: location, place: .headInsertEventTap,
+                                              options: .defaultTap, eventsOfInterest: CGEventMask(mask),
+                                              callback: { _, type, event, refcon in
+                                                  guard let refcon else { return Unmanaged.passUnretained(event) }
+                                                  let app = Unmanaged<AppDelegate>.fromOpaque(refcon).takeUnretainedValue()
+                                                  return app.handleHotkeyEventTap(type: type, event: event)
+                                              }, userInfo: Unmanaged.passUnretained(self).toOpaque()) else { continue }
+            guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
+                CFMachPortInvalidate(tap)
+                continue
+            }
+            eventTap = tap
+            eventTapSource = source
+            CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+            CGEvent.tapEnable(tap: tap, enable: true)
+            return true
+        }
+        return false
+    }
+
+    private func installFallbackHotkeyMonitor() {
         hotkey = NSEvent.addGlobalMonitorForEvents(matching: [.flagsChanged, .keyDown, .keyUp]) { [weak self] event in
             guard let self, let cgEvent = event.cgEvent,
                   cgEvent.getIntegerValueField(.eventSourceUserData) != UnicodeTyper.syntheticEventTag else { return }
-            let flags = cgEvent.flags
-            let rightCommand = flags.rawValue & rightCommandDeviceMask != 0
-                && flags.rawValue & leftCommandDeviceMask == 0
-            let otherModifiers = flags.intersection([.maskControl, .maskAlternate, .maskShift, .maskSecondaryFn]).isEmpty
-            let action: HotkeyAction
-            if event.type == .flagsChanged && event.keyCode == 54 {
-                if rightCommand && otherModifiers {
-                    action = self.hotkeyState.rightCommandDown(at: event.timestamp)
-                } else {
-                    action = self.hotkeyState.rightCommandUp(at: event.timestamp)
-                }
-            } else if event.type == .keyDown || event.type == .flagsChanged {
-                action = self.hotkeyState.otherKeyOrModifierPressed(at: event.timestamp)
-            } else {
-                return
-            }
-            self.handleHotkeyAction(action)
+            self.handleHotkeyEvent(type: event.type, keyCode: Int(event.keyCode),
+                                   flags: cgEvent.flags, timestamp: event.timestamp)
         }
+    }
+
+    private func handleHotkeyEventTap(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            if let eventTap { CGEvent.tapEnable(tap: eventTap, enable: true) }
+            return Unmanaged.passUnretained(event)
+        }
+        guard event.getIntegerValueField(.eventSourceUserData) != UnicodeTyper.syntheticEventTag else {
+            return Unmanaged.passUnretained(event)
+        }
+        let eventType: NSEvent.EventType
+        switch type {
+        case .flagsChanged: eventType = .flagsChanged
+        case .keyDown: eventType = .keyDown
+        case .keyUp: eventType = .keyUp
+        default: return Unmanaged.passUnretained(event)
+        }
+        let decision = handleHotkeyEvent(type: eventType, keyCode: Int(event.getIntegerValueField(.keyboardEventKeycode)),
+                                         flags: event.flags, timestamp: Double(event.timestamp) / 1_000_000_000)
+        return decision.consumeEvent ? nil : Unmanaged.passUnretained(event)
+    }
+
+    @discardableResult
+    private func handleHotkeyEvent(type: NSEvent.EventType, keyCode: Int, flags: CGEventFlags,
+                                   timestamp: TimeInterval) -> HotkeyDecision {
+        let rightCommandHeld = flags.rawValue & rightCommandDeviceMask != 0
+        let hasNoOtherModifiers = flags.rawValue & leftCommandDeviceMask == 0
+            && flags.intersection([.maskControl, .maskAlternate, .maskShift, .maskSecondaryFn]).isEmpty
+        let decision: HotkeyDecision
+        if type == .flagsChanged && keyCode == 54 {
+            if !rightCommandHeld {
+                decision = hotkeyState.rightCommandUp(at: timestamp)
+            } else if hasNoOtherModifiers {
+                decision = hotkeyState.rightCommandDown(at: timestamp)
+            } else {
+                decision = hotkeyState.otherKeyOrModifierPressed(at: timestamp)
+            }
+        } else if type == .keyDown || type == .flagsChanged {
+            decision = hotkeyState.otherKeyOrModifierPressed(at: timestamp)
+        } else {
+            return HotkeyDecision(action: .none, consumeEvent: false)
+        }
+        if decision.action != .none {
+            DispatchQueue.main.async { [weak self] in self?.handleHotkeyAction(decision.action) }
+        }
+        return decision
+    }
+
+    private func stopHotkeyMonitoring() {
+        hotkeyUpgradeTimer?.invalidate()
+        hotkeyUpgradeTimer = nil
+        if let hotkey { NSEvent.removeMonitor(hotkey); self.hotkey = nil }
+        if let eventTap { CGEvent.tapEnable(tap: eventTap, enable: false); CFMachPortInvalidate(eventTap); self.eventTap = nil }
+        if let eventTapSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), eventTapSource, .commonModes); self.eventTapSource = nil }
     }
 
     private func handleHotkeyAction(_ action: HotkeyAction) {
@@ -678,13 +689,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func type(_ text: String) {
         guard !text.isEmpty else { return }
-        let frontmost = NSWorkspace.shared.frontmostApplication
-        if UnicodeTyper.isTartVM(bundleIdentifier: frontmost?.bundleIdentifier,
-                                 localizedName: frontmost?.localizedName,
-                                 executableName: frontmost?.executableURL?.lastPathComponent) {
-            _ = vmBridge?.send(text)
-            return
-        }
         if !AXIsProcessTrusted() {
             logMessage("local type skipped: Accessibility permission not granted (AXIsProcessTrusted=false)")
             refreshMenu()
