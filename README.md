@@ -63,6 +63,16 @@ existing `.host-media/client.json` on that share and stages recordings in `.dict
 Models staged under `.dictate/models/` can be used by the host. Select **Remote** in
 the Backend menu to use this setup.
 
+### Dictating from the host into a Tart macOS VM
+
+If you run Rage Dictation on your host Mac and want live-streaming dictation inside a Tart macOS VM window without sending raw HID keycodes across `VZVirtualMachineView`, enable **VM Bridge (Tart)** in the host menu bar and install the lightweight guest receiver inside the VM:
+
+```bash
+./install.sh --vm-receiver
+```
+
+The host binds strictly to the VM bridge address (`192.168.64.1:8783`) and streams UTF-8 text chunks only while the Tart VM window is frontmost. Inside the VM, `RageDictation --vm-receiver` runs as a LaunchAgent (`com.pi0neerpat.rage-dictation.vm-receiver`), connects outbound to the host, and injects Unicode text natively via `CGEvent`. Grant Accessibility access to `~/Applications/RageDictation.app` inside the VM (re-grant after rebuilds). If the receiver is disconnected, transcripts are still copied to the clipboard for manual paste (`⌘V`).
+
 ### Check a recording from Terminal
 
 The bundle's executable can transcribe a WAV without starting the menu bar app or

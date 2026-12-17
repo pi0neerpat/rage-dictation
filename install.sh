@@ -2,12 +2,13 @@
 set -euo pipefail
 
 usage() {
-  echo "Usage: $0 [--dry-run | --build-app]"
-  echo '  --build-app   Build a signed RageDictation.app in the source directory.'
+  echo "Usage: $0 [--dry-run | --build-app | --vm-receiver]"
+  echo '  --build-app     Build a signed RageDictation.app in the source directory.'
+  echo '  --vm-receiver   Install RageDictation.app and LaunchAgent in a Tart VM (no Whisper).'
 }
 
 case ${1:-} in
-  ''|--dry-run|--build-app) ;;
+  ''|--dry-run|--build-app|--vm-receiver) ;;
   -h|--help) usage; exit 0 ;;
   *) usage >&2; exit 2 ;;
 esac
@@ -79,6 +80,22 @@ build_app() {
   codesign --verify --strict "$bundle"
 }
 
+install_app_bundle() {
+  local bundle
+  if [[ -x $prebuilt/Contents/MacOS/RageDictation ]]; then
+    bundle=$prebuilt
+  else
+    build_app
+    bundle=$build/RageDictation.app
+  fi
+  mkdir -p "$HOME/Applications"
+  stage=$(mktemp -d "$HOME/Applications/.rage-dictation.XXXXXX")
+  ditto "$bundle" "$stage/RageDictation.app"
+  codesign --verify --strict "$stage/RageDictation.app"
+  if [[ -e $app ]]; then mv -- "$app" "$stage/previous.app"; fi
+  mv -- "$stage/RageDictation.app" "$app"
+}
+
 has_legacy_require() {
   [[ -f $config ]] && grep -Eq "$legacy" "$config"
 }
@@ -114,6 +131,61 @@ if [[ $mode == --build-app ]]; then
   build_app
   ditto "$build/RageDictation.app" "$prebuilt"
   echo "$prebuilt"
+  exit 0
+fi
+
+if [[ $mode == --vm-receiver ]]; then
+  label=com.pi0neerpat.rage-dictation.vm-receiver
+  plist=$HOME/Library/LaunchAgents/$label.plist
+  log=$HOME/Library/Logs/rage-dictation-vm-receiver.log
+  if [[ -e $app || -L $app ]]; then
+    bundle_id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null || true)
+    if [[ -L $app || $bundle_id != com.pi0neerpat.rage-dictation ]]; then
+      echo "Move the existing $app before installing." >&2
+      exit 1
+    fi
+  fi
+  launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+  if pgrep -f 'RageDictation[.]app/Contents/MacOS/RageDictation' >/dev/null; then
+    echo 'Quit Rage Dictation before installing the VM receiver.' >&2
+    exit 1
+  fi
+  install_app_bundle
+  mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
+  cat >"$plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>$label</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>$app/Contents/MacOS/RageDictation</string>
+        <string>--vm-receiver</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>$log</string>
+    <key>StandardErrorPath</key>
+    <string>$log</string>
+</dict>
+</plist>
+PLIST
+  for try in 1 2 3 4 5; do
+    launchctl bootstrap "gui/$(id -u)" "$plist" && break
+    if [[ $try -eq 5 ]]; then
+      echo "Could not start $label LaunchAgent." >&2
+      exit 1
+    fi
+    sleep 1
+  done
+  echo "Installed VM receiver LaunchAgent: $plist"
+  echo "Log: $log"
+  echo "Grant Accessibility access to $app in System Settings → Privacy & Security → Accessibility (re-grant after rebuilds)."
   exit 0
 fi
 
@@ -177,18 +249,7 @@ for tool in whisper-server whisper-cli; do
   fi
 done
 
-if [[ -x $prebuilt/Contents/MacOS/RageDictation ]]; then
-  bundle=$prebuilt
-else
-  build_app
-  bundle=$build/RageDictation.app
-fi
-mkdir -p "$HOME/Applications"
-stage=$(mktemp -d "$HOME/Applications/.rage-dictation.XXXXXX")
-ditto "$bundle" "$stage/RageDictation.app"
-codesign --verify --strict "$stage/RageDictation.app"
-if [[ -e $app ]]; then mv -- "$app" "$stage/previous.app"; fi
-mv -- "$stage/RageDictation.app" "$app"
+install_app_bundle
 
 if [[ -d $old_state && $state == "$HOME/.local/share/rage-dictation" ]]; then
   mkdir -p "$state/models"

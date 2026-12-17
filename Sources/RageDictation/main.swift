@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import DictationCore
 import ServiceManagement
 import AudioToolbox
@@ -9,7 +10,6 @@ import ApplicationServices
 
 private let rightCommandDeviceMask: UInt64 = 0x10
 private let leftCommandDeviceMask: UInt64 = 0x08
-private let dictationEventTag: Int64 = 0x5261676544696374
 
 private let stateDirectory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["DICTATE_DIR"] ??
     FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share/rage-dictation").path, isDirectory: true)
@@ -17,6 +17,10 @@ private let stateDirectory = URL(fileURLWithPath: ProcessInfo.processInfo.enviro
 @main
 struct RageDictation {
     static func main() {
+        signal(SIGPIPE, SIG_IGN)
+        if CommandLine.arguments.contains("--vm-receiver") {
+            runVMReceiver()
+        }
         if CommandLine.arguments.contains("--transcribe") {
             guard CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--transcribe" else {
                 fputs("Usage: RageDictation --transcribe audio.wav [--stream] [--backend local|remote] [--model name]\n", stderr)
@@ -93,6 +97,43 @@ struct RageDictation {
         guard let index = CommandLine.arguments.firstIndex(of: flag), index + 1 < CommandLine.arguments.count else { return nil }
         return CommandLine.arguments[index + 1]
     }
+
+    private static func runVMReceiver() -> Never {
+        let host = value("--host") ?? VMBridge.defaultHost
+        let port: UInt16
+        if let rawPort = value("--port") {
+            guard let parsed = UInt16(rawPort), parsed > 0 else {
+                fputs("Rage Dictation VM receiver: invalid --port \(rawPort)\n", stderr)
+                exit(2)
+            }
+            port = parsed
+        } else {
+            port = VMBridge.defaultPort
+        }
+        if !AXIsProcessTrusted() {
+            fputs("Rage Dictation VM receiver: Accessibility access is not enabled yet. Enable Rage Dictation in System Settings → Privacy & Security → Accessibility.\n", stderr)
+        }
+        fputs("Rage Dictation VM receiver: connecting to \(host):\(port)\n", stderr)
+        let client = VMBridgeClient(host: host, port: port) { text in
+            DispatchQueue.main.async { UnicodeTyper.type(text) }
+        }
+        var signalSources: [DispatchSourceSignal] = []
+        for sig in [SIGINT, SIGTERM] {
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            source.setEventHandler {
+                client.stop()
+                exit(0)
+            }
+            source.resume()
+            signalSources.append(source)
+        }
+        client.start()
+        withExtendedLifetime((client, signalSources)) {
+            RunLoop.main.run()
+        }
+        exit(0)
+    }
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -125,6 +166,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var takeBackend: Backend = .local
     private var takeModel = "ggml-base.en"
     private var takeStreaming = true
+    private var vmBridge: VMBridgeServer?
 
     private var backend: Backend { Backend(rawValue: defaults.string(forKey: "backend") ?? "local") ?? .local }
     private var models: [String] {
@@ -143,6 +185,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return available.first ?? "ggml-base.en"
     }
     private var streaming: Bool { defaults.object(forKey: "streaming") as? Bool ?? true }
+    private var vmBridgeEnabled: Bool { defaults.bool(forKey: "vmBridgeEnabled") }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -154,6 +197,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else { button.title = "Rage Dictation" }
             button.toolTip = "Rage Dictation"
         }
+        updateVMBridge()
         item.menu = makeMenu()
         if !CommandLine.arguments.contains("--no-hotkey") {
             installHotkey()
@@ -162,6 +206,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        vmBridge?.stop()
+        vmBridge = nil
         DispatchQueue.global(qos: .userInitiated).async {
             Transcriber.stopLocalServer()
             DispatchQueue.main.async { sender.reply(toApplicationShouldTerminate: true) }
@@ -169,11 +215,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return .terminateLater
     }
 
+    func applicationWillTerminate(_ notification: Notification) {
+        vmBridge?.stop()
+        vmBridge = nil
+    }
+
     private func makeMenu() -> NSMenu {
         let menu = NSMenu()
         let stream = NSMenuItem(title: "Streaming", action: #selector(toggleStreaming), keyEquivalent: "")
         stream.state = streaming ? .on : .off
         menu.addItem(stream)
+        let bridgeTitle = vmBridgeEnabled && (vmBridge?.isConnected == true)
+            ? "VM Bridge (Tart) — Connected"
+            : "VM Bridge (Tart)"
+        let bridgeItem = NSMenuItem(title: bridgeTitle, action: #selector(toggleVMBridge), keyEquivalent: "")
+        bridgeItem.state = vmBridgeEnabled ? .on : .off
+        menu.addItem(bridgeItem)
         menu.addItem(NSMenuItem(title: "Backend", action: nil, keyEquivalent: ""))
         for choice in [Backend.local, .remote] {
             let option = NSMenuItem(title: choice == .local ? "Local Whisper" : "Remote Whisper", action: #selector(selectBackend(_:)), keyEquivalent: "")
@@ -200,6 +257,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func toggleStreaming() { defaults.set(!streaming, forKey: "streaming"); item.menu = makeMenu() }
+    @objc private func toggleVMBridge() {
+        defaults.set(!vmBridgeEnabled, forKey: "vmBridgeEnabled")
+        updateVMBridge()
+        item.menu = makeMenu()
+    }
+    private func updateVMBridge() {
+        if vmBridgeEnabled {
+            if vmBridge == nil {
+                let server = VMBridgeServer { [weak self] _ in
+                    guard let self else { return }
+                    self.item.menu = self.makeMenu()
+                }
+                server.start()
+                vmBridge = server
+            }
+        } else {
+            vmBridge?.stop()
+            vmBridge = nil
+        }
+    }
     @objc private func selectBackend(_ sender: NSMenuItem) { defaults.set(sender.representedObject as? String, forKey: "backend"); item.menu = makeMenu() }
     @objc private func selectModel(_ sender: NSMenuItem) {
         defaults.set(sender.representedObject as? String, forKey: "model.\(backend.rawValue)")
@@ -217,7 +294,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func installHotkey() {
         hotkey = NSEvent.addGlobalMonitorForEvents(matching: [.flagsChanged, .keyDown, .keyUp]) { [weak self] event in
             guard let self, let cgEvent = event.cgEvent,
-                  cgEvent.getIntegerValueField(.eventSourceUserData) != dictationEventTag else { return }
+                  cgEvent.getIntegerValueField(.eventSourceUserData) != UnicodeTyper.eventTag else { return }
             let flags = cgEvent.flags
             let rightCommand = flags.rawValue & rightCommandDeviceMask != 0
                 && flags.rawValue & leftCommandDeviceMask == 0
@@ -399,21 +476,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func type(_ text: String) {
         guard !text.isEmpty else { return }
-        let source = CGEventSource(stateID: .hidSystemState)
-        let characters = Array(text.unicodeScalars)
-        for offset in stride(from: 0, to: characters.count, by: 10) {
-            let chunk = Array(String(String.UnicodeScalarView(characters[offset..<min(offset + 10, characters.count)])).utf16)
-            chunk.withUnsafeBufferPointer { buffer in
-                guard let pointer = buffer.baseAddress else { return }
-                for keyDown in [true, false] {
-                    guard let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: keyDown) else { continue }
-                    event.flags = []
-                    event.setIntegerValueField(.eventSourceUserData, value: dictationEventTag)
-                    if keyDown { event.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: pointer) }
-                    event.post(tap: .cghidEventTap)
-                }
-            }
+        let frontmost = NSWorkspace.shared.frontmostApplication
+        if UnicodeTyper.isTartVM(bundleIdentifier: frontmost?.bundleIdentifier,
+                                 localizedName: frontmost?.localizedName,
+                                 executableName: frontmost?.executableURL?.lastPathComponent) {
+            _ = vmBridge?.send(text)
+            return
         }
+        UnicodeTyper.type(text)
     }
 
     private func copyTake(_ text: String) {
