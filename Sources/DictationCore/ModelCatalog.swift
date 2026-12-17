@@ -4,12 +4,14 @@ public struct WhisperModel: Equatable {
     public let name: String
     public let displayName: String
     public let sizeLabel: String
+    public let summary: String
     public let downloadURL: URL
 
-    public init(name: String, displayName: String, sizeLabel: String, downloadURL: URL? = nil) {
+    public init(name: String, displayName: String, sizeLabel: String, summary: String = "", downloadURL: URL? = nil) {
         self.name = name
         self.displayName = displayName
         self.sizeLabel = sizeLabel
+        self.summary = summary
         self.downloadURL = downloadURL
             ?? URL(string: "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/\(name).bin")!
     }
@@ -19,11 +21,11 @@ public enum ModelCatalog {
     public static let defaultModelName = "ggml-large-v3-turbo-q5_0"
 
     public static let builtIn: [WhisperModel] = [
-        WhisperModel(name: "ggml-large-v3-turbo-q5_0", displayName: "Large v3 Turbo Q5", sizeLabel: "547 MB"),
-        WhisperModel(name: "ggml-large-v3-turbo", displayName: "Large v3 Turbo", sizeLabel: "1.5 GB"),
-        WhisperModel(name: "ggml-small.en", displayName: "Small (English)", sizeLabel: "465 MB"),
-        WhisperModel(name: "ggml-base.en", displayName: "Base (English)", sizeLabel: "141 MB"),
-        WhisperModel(name: "ggml-tiny.en", displayName: "Tiny (English)", sizeLabel: "74 MB"),
+        WhisperModel(name: "ggml-large-v3-turbo-q5_0", displayName: "Large v3 Turbo Q5", sizeLabel: "547 MB", summary: "Fast, accurate transcription with reduced memory use."),
+        WhisperModel(name: "ggml-large-v3-turbo", displayName: "Large v3 Turbo", sizeLabel: "1.5 GB", summary: "High-quality multilingual transcription."),
+        WhisperModel(name: "ggml-small.en", displayName: "Small (English)", sizeLabel: "465 MB", summary: "Good English accuracy with moderate memory use."),
+        WhisperModel(name: "ggml-base.en", displayName: "Base (English)", sizeLabel: "141 MB", summary: "Balanced English transcription for everyday use."),
+        WhisperModel(name: "ggml-tiny.en", displayName: "Tiny (English)", sizeLabel: "74 MB", summary: "Fastest and smallest English model."),
     ]
 
     public static func modelPath(name: String, modelsDir: URL) -> URL {
@@ -45,7 +47,7 @@ public enum ModelCatalog {
             .map { String($0.dropLast(4)) }
             .filter { !known.contains($0) && isInstalled(name: $0, modelsDir: modelsDir) }
             .sorted()
-            .map { WhisperModel(name: $0, displayName: $0, sizeLabel: "Local") }
+            .map { WhisperModel(name: $0, displayName: $0, sizeLabel: "Local", summary: "Custom local Whisper model") }
         return builtIn + extras
     }
 
@@ -61,6 +63,74 @@ public enum ModelCatalog {
             return installed.name
         }
         return defaultModelName
+    }
+
+    public static func fileSizeBytes(forModelNamed name: String, in modelsDir: URL) -> Int64? {
+        guard let file = modelFile(named: name, suffix: ".bin", in: modelsDir),
+              FileManager.default.fileExists(atPath: file.path),
+              let values = try? file.resolvingSymlinksInPath().resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey]),
+              values.isDirectory != true, let size = values.fileSize else { return nil }
+        return Int64(size)
+    }
+
+    public static func formattedByteCount(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
+
+    @discardableResult
+    public static func deleteModel(named name: String, in modelsDir: URL) throws -> String {
+        guard validModelName(name),
+              let model = modelFile(named: name, suffix: ".bin", in: modelsDir),
+              let partial = modelFile(named: name, suffix: ".bin.part", in: modelsDir) else {
+            throw ModelCatalogError.invalidModelName(name)
+        }
+
+        let manager = FileManager.default
+        for file in [partial, model] {
+            do {
+                let attributes = try manager.attributesOfItem(atPath: file.path)
+                if attributes[.type] as? FileAttributeType != .typeDirectory {
+                    try manager.removeItem(at: file)
+                }
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile || error.code == .fileNoSuchFile {
+                continue
+            }
+        }
+        return resolveInitialLocalModel(savedName: nil, modelsDir: modelsDir)
+    }
+
+    private static func validModelName(_ name: String) -> Bool {
+        !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.contains("\\") && !name.contains("\0")
+    }
+
+    private static func normalizedBaseName(_ name: String) -> String? {
+        guard validModelName(name) else { return nil }
+        let base = name.hasSuffix(".bin") ? String(name.dropLast(4)) : name
+        return validModelName(base) ? base : nil
+    }
+
+    private static func modelFile(named name: String, suffix: String, in modelsDir: URL) -> URL? {
+        guard let base = normalizedBaseName(name) else { return nil }
+        let root = modelsDir.standardizedFileURL.resolvingSymlinksInPath().path
+        let file = modelsDir.appendingPathComponent(base + suffix).standardizedFileURL
+        let resolved: String
+        if let destination = try? FileManager.default.destinationOfSymbolicLink(atPath: file.path) {
+            resolved = URL(fileURLWithPath: destination, relativeTo: file.deletingLastPathComponent())
+                .standardizedFileURL.resolvingSymlinksInPath().path
+        } else {
+            resolved = file.resolvingSymlinksInPath().path
+        }
+        return resolved.hasPrefix(root.hasSuffix("/") ? root : root + "/") ? file : nil
+    }
+}
+
+public enum ModelCatalogError: LocalizedError, Equatable {
+    case invalidModelName(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .invalidModelName(let name): return "Invalid model name: \(name)"
+        }
     }
 }
 
