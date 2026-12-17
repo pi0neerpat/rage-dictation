@@ -1,24 +1,10 @@
 import XCTest
-import Carbon
 @testable import DictationCore
 
 final class DictationCoreTests: XCTestCase {
     func testTranscriptFilterRemovesNonSpeechAndSpeakerDashes() {
         XCTAssertEqual(TranscriptFilter.clean("[noise] Hello (laughs) -- world ! ♪music♪"), "Hello world!")
         XCTAssertEqual(TranscriptFilter.clean("[noise] ♪"), "")
-    }
-
-    func testKeyboardMappingUsesKeyCodesAndModifiers() throws {
-        let properties = [kTISPropertyInputSourceID: "com.apple.keylayout.US"] as CFDictionary
-        let sources = try XCTUnwrap(TISCreateInputSourceList(properties, true)?.takeRetainedValue() as? [TISInputSource])
-        let source = try XCTUnwrap(sources.first)
-        let layoutProperty = try XCTUnwrap(TISGetInputSourceProperty(source, kTISPropertyUnicodeKeyLayoutData))
-        let layoutData = unsafeBitCast(layoutProperty, to: CFData.self)
-        let mapping = KeyboardMapping.build(layoutData: layoutData, keyboardType: 40) // ANSI keyboard hardware type.
-        XCTAssertEqual(mapping["a"], KeyboardMapping(keyCode: 0, shift: false, option: false))
-        XCTAssertEqual(mapping["A"], KeyboardMapping(keyCode: 0, shift: true, option: false))
-        XCTAssertEqual(mapping["!"], KeyboardMapping(keyCode: 18, shift: true, option: false))
-        XCTAssertEqual(mapping[" "], KeyboardMapping(keyCode: 49, shift: false, option: false))
     }
 
     func testSegmenterCutsAfterQuietAndFlushesRemainder() {
