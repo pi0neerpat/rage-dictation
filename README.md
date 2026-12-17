@@ -2,6 +2,10 @@
   <img src="docs/rage-hero.png" alt="A finger presses a glowing key, sending a lime audio waveform into the floating Rage Dictation pill." width="100%">
 </p>
 
+<p align="center">
+  <img src="docs/rage-icon.png" alt="Rage Dictation app icon" width="96" />
+</p>
+
 <h1 align="center">Rage Dictation</h1>
 
 <p align="center">
