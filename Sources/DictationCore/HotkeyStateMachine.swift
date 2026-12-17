@@ -86,15 +86,19 @@ public struct HotkeyStateMachine {
         }
     }
 
-    public mutating func otherKeyOrModifierPressed() -> HotkeyAction {
+    public mutating func otherKeyOrModifierPressed(at time: TimeInterval) -> HotkeyAction {
         switch state {
         case .idle:
             lastQuickTapUpTime = nil
             return .none
-        case .pttDown:
-            state = .chordIgnored
+        case .pttDown(let downTime):
             lastQuickTapUpTime = nil
-            return .cancelQuickTap
+            if time - downTime < maxTapDuration {
+                state = .chordIgnored
+                return .cancelQuickTap
+            }
+            state = .idle
+            return .stopRecording
         case .handsFreeEntering:
             state = .handsFree
             return .none

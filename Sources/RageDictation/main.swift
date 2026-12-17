@@ -136,13 +136,14 @@ struct RageDictation {
     }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let defaults: UserDefaults = {
         if let index = CommandLine.arguments.firstIndex(of: "--defaults-suite"), index + 1 < CommandLine.arguments.count,
            let suite = UserDefaults(suiteName: CommandLine.arguments[index + 1]) { return suite }
         return .standard
     }()
     private var item: NSStatusItem!
+    private let statusMenu = NSMenu()
     private var hotkey: Any?
     private var audioQueue: AudioQueueRef?
     private let callbackQueue = DispatchQueue(label: "rage-dictation.capture")
@@ -172,6 +173,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let downloader = ModelDownloader()
     private var modelMenuItems: [String: NSMenuItem] = [:]
     private var downloadError: String?
+    private var lastErrorMessage: String?
+    private var isShowingError = false
 
     private var modelsDirectory: URL { stateDirectory.appendingPathComponent("models", isDirectory: true) }
     private var backend: Backend { Backend(rawValue: defaults.string(forKey: "backend") ?? "local") ?? .local }
@@ -200,7 +203,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             button.toolTip = "Rage Dictation"
         }
         updateVMBridge()
-        item.menu = makeMenu()
+        statusMenu.delegate = self
+        populateMenu(statusMenu)
+        item.menu = statusMenu
         if !CommandLine.arguments.contains("--no-hotkey") {
             installHotkey()
             requestPermissions()
@@ -224,11 +229,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         vmBridge = nil
     }
 
-    private func makeMenu() -> NSMenu {
-        let menu = NSMenu()
+    func menuWillOpen(_ menu: NSMenu) {
+        populateMenu(menu)
+    }
+
+    private func refreshMenu() {
+        populateMenu(statusMenu)
+    }
+
+    private func populateMenu(_ menu: NSMenu) {
+        menu.removeAllItems()
         modelMenuItems.removeAll(keepingCapacity: true)
+        if !AXIsProcessTrusted() {
+            menu.addItem(NSMenuItem(title: "⚠️ Grant Accessibility to Type — Open Settings", action: #selector(openAccessibilitySettings), keyEquivalent: ""))
+            menu.addItem(.separator())
+        }
         if isHandsFree {
             menu.addItem(NSMenuItem(title: "Stop Hands-Free Recording", action: #selector(stopHandsFreeFromMenu), keyEquivalent: ""))
+            menu.addItem(.separator())
+        }
+        if let lastErrorMessage {
+            let errItem = NSMenuItem(title: "Last error: \(lastErrorMessage)", action: nil, keyEquivalent: "")
+            errItem.isEnabled = false
+            menu.addItem(errItem)
             menu.addItem(.separator())
         }
         let stream = NSMenuItem(title: "Streaming", action: #selector(toggleStreaming), keyEquivalent: "")
@@ -294,7 +317,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(NSMenuItem(title: "Quit Rage Dictation", action: #selector(quit), keyEquivalent: "q"))
         menu.items.forEach { $0.target = self }
         updateStatusButton()
-        return menu
+    }
+
+    @objc private func openAccessibilitySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
     }
 
     private func updateStatusButton() {
@@ -307,18 +335,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotkeyState.reset()
         endRecording()
     }
-    @objc private func toggleStreaming() { defaults.set(!streaming, forKey: "streaming"); item.menu = makeMenu() }
+    @objc private func toggleStreaming() { defaults.set(!streaming, forKey: "streaming"); refreshMenu() }
     @objc private func toggleVMBridge() {
         defaults.set(!vmBridgeEnabled, forKey: "vmBridgeEnabled")
         updateVMBridge()
-        item.menu = makeMenu()
+        refreshMenu()
     }
     private func updateVMBridge() {
         if vmBridgeEnabled {
             if vmBridge == nil {
                 let server = VMBridgeServer { [weak self] _ in
-                    guard let self else { return }
-                    self.item.menu = self.makeMenu()
+                    self?.refreshMenu()
                 }
                 server.start()
                 vmBridge = server
@@ -328,18 +355,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             vmBridge = nil
         }
     }
-    @objc private func selectBackend(_ sender: NSMenuItem) { defaults.set(sender.representedObject as? String, forKey: "backend"); item.menu = makeMenu() }
+    @objc private func selectBackend(_ sender: NSMenuItem) { defaults.set(sender.representedObject as? String, forKey: "backend"); refreshMenu() }
     @objc private func selectModel(_ sender: NSMenuItem) {
         guard let name = sender.representedObject as? String else { return }
         if backend == .remote {
             defaults.set(name, forKey: "model.remote")
-            item.menu = makeMenu()
+            refreshMenu()
             return
         }
         if ModelCatalog.isInstalled(name: name, modelsDir: modelsDirectory) {
             defaults.set(name, forKey: "model.local")
             downloadError = nil
-            item.menu = makeMenu()
+            refreshMenu()
             DispatchQueue.global(qos: .utility).async {
                 Transcriber.prewarmLocalServer(model: name, stateDirectory: stateDirectory)
             }
@@ -361,31 +388,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 case .success:
                     self.downloadError = nil
                     self.defaults.set(entry.name, forKey: "model.local")
-                    self.item.menu = self.makeMenu()
+                    self.refreshMenu()
                     DispatchQueue.global(qos: .utility).async {
                         Transcriber.prewarmLocalServer(model: entry.name, stateDirectory: stateDirectory)
                     }
                 case .failure(let error):
                     self.downloadError = error.localizedDescription
-                    self.item.menu = self.makeMenu()
+                    self.refreshMenu()
                 }
             }
         )
-        item.menu = makeMenu()
+        refreshMenu()
     }
     @objc private func toggleLogin() {
         do {
             if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() }
             else { try SMAppService.mainApp.register() }
         } catch { showError("Login setting failed", detail: error.localizedDescription) }
-        item.menu = makeMenu()
+        refreshMenu()
     }
     @objc private func quit() { NSApp.terminate(nil) }
 
     private func installHotkey() {
         hotkey = NSEvent.addGlobalMonitorForEvents(matching: [.flagsChanged, .keyDown, .keyUp]) { [weak self] event in
             guard let self, let cgEvent = event.cgEvent,
-                  cgEvent.getIntegerValueField(.eventSourceUserData) != UnicodeTyper.eventTag else { return }
+                  cgEvent.getIntegerValueField(.eventSourceUserData) != UnicodeTyper.syntheticEventTag else { return }
             let flags = cgEvent.flags
             let rightCommand = flags.rawValue & rightCommandDeviceMask != 0
                 && flags.rawValue & leftCommandDeviceMask == 0
@@ -398,7 +425,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     action = self.hotkeyState.rightCommandUp(at: event.timestamp)
                 }
             } else if event.type == .keyDown || event.type == .flagsChanged {
-                action = self.hotkeyState.otherKeyOrModifierPressed()
+                action = self.hotkeyState.otherKeyOrModifierPressed(at: event.timestamp)
             } else {
                 return
             }
@@ -448,7 +475,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         samples.removeAll(keepingCapacity: true)
         sampleBaseFrame = 0
         captureLock.unlock()
-        item.menu = makeMenu()
+        lastErrorMessage = nil
+        refreshMenu()
         showPanel("Listening", handsFree: handsFree)
         do {
             var format = AudioStreamBasicDescription(mSampleRate: defaultInputSampleRate(),
@@ -538,7 +566,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         sampleBaseFrame = 0
         captureLock.unlock()
         panel?.orderOut(nil)
-        item.menu = makeMenu()
+        refreshMenu()
     }
 
     private func defaultInputSampleRate() -> Double {
@@ -579,7 +607,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         samples.removeAll(keepingCapacity: true)
         sampleBaseFrame = 0
         captureLock.unlock()
-        item.menu = makeMenu()
+        refreshMenu()
         guard totalFrames > 0 else { panel?.orderOut(nil); return }
         showPanel("Transcribing…", handsFree: false)
         if streamingEnabled {
@@ -590,7 +618,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.copyTake(wholeTake)
                     self.defaults.set(String(format: "%.1f s", Date().timeIntervalSince(self.releasedAt ?? Date())), forKey: "last")
                     self.panel?.orderOut(nil)
-                    self.item.menu = self.makeMenu()
+                    self.refreshMenu()
                 }
             }
         } else {
@@ -604,14 +632,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                         self.type(result.text)
                         self.copyTake(result.text)
                         self.panel?.orderOut(nil)
-                        self.item.menu = self.makeMenu()
+                        self.refreshMenu()
                     }
                 } catch {
+                    self.logMessage("transcribe failed backend=\(backendForTake.rawValue) model=\(modelForTake) error=\(error.localizedDescription)")
                     DispatchQueue.main.async {
                         guard self.activeTakeID == takeID else { return }
                         self.showError("Transcription failed", detail: error.localizedDescription)
-                        self.panel?.orderOut(nil)
-                        self.item.menu = self.makeMenu()
+                        self.refreshMenu()
                     }
                 }
             }
@@ -639,6 +667,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                     self.type(prefix + result.text)
                 }
             } catch {
+                self.logMessage("stream segment failed backend=\(backendForTake.rawValue) model=\(modelForTake) error=\(error.localizedDescription)")
                 DispatchQueue.main.async {
                     guard self.activeTakeID == takeID else { return }
                     self.showError("Transcription failed", detail: error.localizedDescription)
@@ -655,6 +684,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                                  executableName: frontmost?.executableURL?.lastPathComponent) {
             _ = vmBridge?.send(text)
             return
+        }
+        if !AXIsProcessTrusted() {
+            logMessage("local type skipped: Accessibility permission not granted (AXIsProcessTrusted=false)")
+            refreshMenu()
         }
         UnicodeTyper.type(text)
     }
@@ -691,7 +724,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         self.panel = panel
     }
 
+    private func logMessage(_ message: String) {
+        let logsDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs", isDirectory: true)
+        let logURL = logsDir.appendingPathComponent("rage-dictation.log")
+        try? FileManager.default.createDirectory(at: logsDir, withIntermediateDirectories: true)
+        let line = "[\(ISO8601DateFormatter().string(from: Date()))] \(message)\n"
+        guard let data = line.data(using: .utf8) else { return }
+        if !FileManager.default.fileExists(atPath: logURL.path) {
+            FileManager.default.createFile(atPath: logURL.path, contents: data)
+            return
+        }
+        if let handle = try? FileHandle(forWritingTo: logURL) {
+            defer { try? handle.close() }
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: data)
+        }
+    }
+
     private func showError(_ title: String, detail: String) {
+        panel?.orderOut(nil)
+        lastErrorMessage = "\(title): \(detail)"
+        logMessage("\(title): \(detail)")
+        updateStatusButton()
+        refreshMenu()
+        guard !isShowingError else { return }
+        isShowingError = true
+        defer { isShowingError = false }
+        NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = detail

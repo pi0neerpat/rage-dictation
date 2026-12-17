@@ -50,7 +50,8 @@ public enum Transcriber {
                 let endpoint = try LocalWhisperServer.shared.start(executable: server, model: modelURL)
                 let text = try transcribeWithServer(wav: wav, endpoint: endpoint)
                 return (TranscriptFilter.clean(text), Date().timeIntervalSince(started))
-            } catch let error as LocalServerStartError {
+            } catch {
+                LocalWhisperServer.shared.stop()
                 if let cli = executables.cli { return try transcribeWithCLI(wav: wav, model: modelURL, cli: cli) }
                 throw error
             }
@@ -265,9 +266,15 @@ private final class LocalWhisperServer {
         process.arguments = ["--host", "127.0.0.1", "--port", String(port), "-m", model.path,
                             "-bs", "1", "-bo", "1", "-nf", "--inference-path", route]
         process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        do { try process.run() }
-        catch { throw LocalServerStartError.launch }
+        let stderrHandle = openServerLogHandle()
+        process.standardError = stderrHandle ?? FileHandle.nullDevice
+        do {
+            try process.run()
+            try? stderrHandle?.close()
+        } catch {
+            try? stderrHandle?.close()
+            throw LocalServerStartError.launch
+        }
 
         let readinessURL = URL(string: "http://127.0.0.1:\(port)/")!
         let deadline = ProcessInfo.processInfo.systemUptime + 30
@@ -311,6 +318,14 @@ private final class LocalWhisperServer {
             _ = Darwin.kill(process.processIdentifier, SIGKILL)
             process.waitUntilExit()
         }
+    }
+
+    private func openServerLogHandle() -> FileHandle? {
+        let logsDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs", isDirectory: true)
+        let logURL = logsDir.appendingPathComponent("rage-dictation-whisper-server.log")
+        try? FileManager.default.createDirectory(at: logsDir, withIntermediateDirectories: true)
+        guard FileManager.default.createFile(atPath: logURL.path, contents: nil) else { return nil }
+        return try? FileHandle(forWritingTo: logURL)
     }
 
     private func reservePort() throws -> UInt16 {

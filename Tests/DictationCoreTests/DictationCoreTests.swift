@@ -199,12 +199,12 @@ final class DictationCoreTests: XCTestCase {
         XCTAssertEqual(sm.rightCommandUp(at: 1.35), .none)
 
         // Normal typing & other modifiers do not stop hands-free
-        XCTAssertEqual(sm.otherKeyOrModifierPressed(), .none)
+        XCTAssertEqual(sm.otherKeyOrModifierPressed(at: 1.50), .none)
         XCTAssertTrue(sm.isHandsFree)
 
         // Right-Cmd + C chord does not stop hands-free
         XCTAssertEqual(sm.rightCommandDown(at: 2.00), .none)
-        XCTAssertEqual(sm.otherKeyOrModifierPressed(), .none)
+        XCTAssertEqual(sm.otherKeyOrModifierPressed(at: 2.05), .none)
         XCTAssertEqual(sm.rightCommandUp(at: 2.15), .none)
         XCTAssertTrue(sm.isHandsFree)
 
@@ -225,16 +225,30 @@ final class DictationCoreTests: XCTestCase {
         // Key press between quick taps resets double-tap window
         XCTAssertEqual(sm.rightCommandDown(at: 3.00), .startRecording(handsFree: false))
         XCTAssertEqual(sm.rightCommandUp(at: 3.10), .cancelQuickTap)
-        XCTAssertEqual(sm.otherKeyOrModifierPressed(), .none)
+        XCTAssertEqual(sm.otherKeyOrModifierPressed(at: 3.15), .none)
         XCTAssertEqual(sm.rightCommandDown(at: 3.20), .startRecording(handsFree: false))
         XCTAssertFalse(sm.isHandsFree)
         XCTAssertEqual(sm.rightCommandUp(at: 3.25), .cancelQuickTap)
 
-        // Idle Right-Cmd + key chord cancels quick tap and ignores release
+        // Short Right-Cmd + key chord (< maxTapDuration) cancels quick tap and ignores release
         XCTAssertEqual(sm.rightCommandDown(at: 5.00), .startRecording(handsFree: false))
-        XCTAssertEqual(sm.otherKeyOrModifierPressed(), .cancelQuickTap)
-        XCTAssertEqual(sm.rightCommandUp(at: 5.10), .none)
+        XCTAssertEqual(sm.otherKeyOrModifierPressed(at: 5.08), .cancelQuickTap)
+        XCTAssertEqual(sm.rightCommandUp(at: 5.15), .none)
         XCTAssertFalse(sm.isHandsFree)
+
+        // Long PTT hold (>= maxTapDuration) + accidental key press finishes recording instead of cancelling
+        XCTAssertEqual(sm.rightCommandDown(at: 10.00), .startRecording(handsFree: false))
+        XCTAssertEqual(sm.otherKeyOrModifierPressed(at: 11.50), .stopRecording)
+        XCTAssertEqual(sm.rightCommandUp(at: 11.60), .none)
+        XCTAssertFalse(sm.isHandsFree)
+        // Does not falsely trigger hands-free on next tap
+        XCTAssertEqual(sm.rightCommandDown(at: 11.70), .startRecording(handsFree: false))
+        XCTAssertFalse(sm.isHandsFree)
+        XCTAssertEqual(sm.rightCommandUp(at: 12.20), .stopRecording)
+    }
+
+    func testUnicodeTyperSyntheticEventTagIsNonZero() {
+        XCTAssertNotEqual(UnicodeTyper.syntheticEventTag, 0)
     }
 
     func testModelCatalogListsBuiltInAndCustomAndIgnoresPartFiles() throws {

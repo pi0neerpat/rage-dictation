@@ -2,7 +2,7 @@ import Foundation
 import CoreGraphics
 
 public enum UnicodeTyper {
-    public static let eventTag: Int64 = 0x5261676544696374
+    public static let syntheticEventTag: Int64 = 0x52414745
 
     public static func type(_ text: String) {
         guard !text.isEmpty else { return }
@@ -15,7 +15,7 @@ public enum UnicodeTyper {
                 for keyDown in [true, false] {
                     guard let event = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: keyDown) else { continue }
                     event.flags = []
-                    event.setIntegerValueField(.eventSourceUserData, value: eventTag)
+                    event.setIntegerValueField(.eventSourceUserData, value: syntheticEventTag)
                     if keyDown { event.keyboardSetUnicodeString(stringLength: chunk.count, unicodeString: pointer) }
                     event.post(tap: .cghidEventTap)
                 }
