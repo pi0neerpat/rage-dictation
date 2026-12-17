@@ -14,8 +14,8 @@ private let leftCommandDeviceMask: UInt64 = 0x08
 private let stateDirectory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["DICTATE_DIR"] ??
     FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share/rage-dictation").path, isDirectory: true)
 
-@main
 struct RageDictation {
+    @MainActor
     static func main() {
         signal(SIGPIPE, SIG_IGN)
         if CommandLine.arguments.contains("--vm-receiver") {
@@ -136,6 +136,8 @@ struct RageDictation {
     }
 }
 
+MainActor.assumeIsolated { RageDictation.main() }
+
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let defaults: UserDefaults = {
         if let index = CommandLine.arguments.firstIndex(of: "--defaults-suite"), index + 1 < CommandLine.arguments.count,
@@ -173,6 +175,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let downloader = ModelDownloader()
     private var modelMenuItems: [String: NSMenuItem] = [:]
     private var downloadError: String?
+    private var settingsWindowController: SettingsWindowController?
     private var lastErrorMessage: String?
     private var isShowingError = false
 
@@ -181,13 +184,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var remoteModels: [String] {
         ["ggml-large-v3-turbo-q5_0", "ggml-small.en", "ggml-base.en", "ggml-tiny.en"]
     }
+    private var localModel: String {
+        let name = ModelCatalog.resolveInitialLocalModel(savedName: defaults.string(forKey: "model.local"), modelsDir: modelsDirectory)
+        return name.hasSuffix(".bin") ? String(name.dropLast(4)) : name
+    }
     private var model: String {
         if backend == .remote {
             let available = remoteModels
             if let selection = defaults.string(forKey: "model.remote"), available.contains(selection) { return selection }
             return available.first ?? ModelCatalog.defaultModelName
         }
-        return ModelCatalog.resolveInitialLocalModel(savedName: defaults.string(forKey: "model.local"), modelsDir: modelsDirectory)
+        return localModel
     }
     private var streaming: Bool { defaults.object(forKey: "streaming") as? Bool ?? true }
     private var vmBridgeEnabled: Bool { defaults.bool(forKey: "vmBridgeEnabled") }
@@ -304,7 +311,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 modelMenuItems[entry.name] = option
             }
             if let downloadError {
-                let errItem = NSMenuItem(title: "Download error: \(downloadError)", action: nil, keyEquivalent: "")
+                let errItem = NSMenuItem(title: downloadError, action: nil, keyEquivalent: "")
                 errItem.isEnabled = false
                 menu.addItem(errItem)
             }
@@ -313,6 +320,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let login = NSMenuItem(title: "Open at Login", action: #selector(toggleLogin), keyEquivalent: "")
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(login)
+        menu.addItem(.separator())
+        menu.addItem(NSMenuItem(title: "Manage Models…", action: #selector(openModels), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "About Rage Dictation…", action: #selector(openAbout), keyEquivalent: ""))
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit Rage Dictation", action: #selector(quit), keyEquivalent: "q"))
         menu.items.forEach { $0.target = self }
@@ -356,7 +366,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
     @objc private func selectBackend(_ sender: NSMenuItem) { defaults.set(sender.representedObject as? String, forKey: "backend"); refreshMenu() }
-    @objc private func selectModel(_ sender: NSMenuItem) {
+
+    @MainActor @objc private func openModels() { showSettings(.models) }
+    @MainActor @objc private func openAbout() { showSettings(.about) }
+
+    @MainActor
+    private func showSettings(_ tab: SettingsTab) {
+        if settingsWindowController == nil {
+            settingsWindowController = SettingsWindowController(
+                modelsDir: modelsDirectory,
+                select: { [weak self] in self?.selectLocalModel($0) },
+                download: { [weak self] in self?.startModelDownload($0) },
+                cancel: { [weak self] in self?.cancelModelDownload() },
+                delete: { [weak self] in self?.deleteLocalModel($0) }
+            )
+        }
+        refreshSettings()
+        settingsWindowController?.show(tab)
+    }
+
+    @MainActor
+    private func refreshSettings() {
+        settingsWindowController?.refresh(
+            activeModelName: localModel,
+            downloadingModelName: downloader.activeModelName,
+            downloadProgress: downloader.activeProgress,
+            downloadError: downloadError
+        )
+    }
+
+    @MainActor
+    private func refreshModelControls() {
+        refreshMenu()
+        refreshSettings()
+    }
+
+    @MainActor @objc private func selectModel(_ sender: NSMenuItem) {
         guard let name = sender.representedObject as? String else { return }
         if backend == .remote {
             defaults.set(name, forKey: "model.remote")
@@ -364,15 +409,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         if ModelCatalog.isInstalled(name: name, modelsDir: modelsDirectory) {
-            defaults.set(name, forKey: "model.local")
-            downloadError = nil
-            refreshMenu()
-            DispatchQueue.global(qos: .utility).async {
-                Transcriber.prewarmLocalServer(model: name, stateDirectory: stateDirectory)
-            }
+            selectLocalModel(name)
+        } else if let entry = ModelCatalog.builtIn.first(where: { $0.name == name }) {
+            startModelDownload(entry)
+        }
+    }
+
+    @MainActor
+    private func selectLocalModel(_ name: String) {
+        guard ModelCatalog.isInstalled(name: name, modelsDir: modelsDirectory) else {
+            refreshModelControls()
             return
         }
-        guard let entry = ModelCatalog.availableLocalModels(modelsDir: modelsDirectory).first(where: { $0.name == name }) else { return }
+        defaults.set(name, forKey: "model.local")
+        downloadError = nil
+        refreshModelControls()
+        DispatchQueue.global(qos: .utility).async {
+            Transcriber.prewarmLocalServer(model: name, stateDirectory: stateDirectory)
+        }
+    }
+
+    @MainActor
+    private func startModelDownload(_ entry: WhisperModel) {
+        guard downloader.activeModelName == nil else { return }
+        if ModelCatalog.isInstalled(name: entry.name, modelsDir: modelsDirectory) {
+            selectLocalModel(entry.name)
+            return
+        }
         downloadError = nil
         downloader.download(
             model: entry,
@@ -381,24 +444,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard let self else { return }
                 let pct = Int((progress * 100).rounded())
                 self.modelMenuItems[entry.name]?.title = "\(entry.displayName) — Downloading \(pct)%"
+                self.refreshSettings()
             },
             onComplete: { [weak self] result in
                 guard let self else { return }
                 switch result {
                 case .success:
-                    self.downloadError = nil
-                    self.defaults.set(entry.name, forKey: "model.local")
-                    self.refreshMenu()
-                    DispatchQueue.global(qos: .utility).async {
-                        Transcriber.prewarmLocalServer(model: entry.name, stateDirectory: stateDirectory)
-                    }
+                    self.selectLocalModel(entry.name)
                 case .failure(let error):
-                    self.downloadError = error.localizedDescription
-                    self.refreshMenu()
+                    self.downloadError = (error as? URLError)?.code == .cancelled
+                        ? nil : "Download error: \(error.localizedDescription)"
+                    self.refreshModelControls()
                 }
             }
         )
-        refreshMenu()
+        refreshModelControls()
+    }
+
+    private func cancelModelDownload() {
+        downloader.cancel()
+    }
+
+    @MainActor
+    private func deleteLocalModel(_ name: String) {
+        guard downloader.activeModelName != name else { return }
+        let wasActive = localModel == name
+        do {
+            let fallback = try ModelCatalog.deleteModel(named: name, in: modelsDirectory)
+            downloadError = nil
+            if wasActive {
+                defaults.set(fallback, forKey: "model.local")
+                if ModelCatalog.isInstalled(name: fallback, modelsDir: modelsDirectory) {
+                    selectLocalModel(fallback)
+                    return
+                }
+            }
+        } catch {
+            downloadError = "Couldn’t delete model: \(error.localizedDescription)"
+        }
+        refreshModelControls()
     }
     @objc private func toggleLogin() {
         do {
