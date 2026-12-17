@@ -9,6 +9,13 @@ public enum Backend: String {
 public enum Transcriber {
     public static func stopLocalServer() { LocalWhisperServer.shared.stop() }
 
+    public static func prewarmLocalServer(model: String, stateDirectory: URL) {
+        let modelURL = ModelCatalog.modelPath(name: model, modelsDir: stateDirectory.appendingPathComponent("models", isDirectory: true))
+        guard FileManager.default.fileExists(atPath: modelURL.path),
+              let server = localExecutables(stateDirectory: stateDirectory).server else { return }
+        _ = try? LocalWhisperServer.shared.start(executable: server, model: modelURL)
+    }
+
     public static func transcribe(samples: [Float], sampleRate: Int, backend: Backend, model: String,
                                   stateDirectory: URL) throws -> (text: String, elapsed: TimeInterval) {
         let wav = FileManager.default.temporaryDirectory.appendingPathComponent("rage-dictation-\(UUID().uuidString).wav")
@@ -43,7 +50,8 @@ public enum Transcriber {
                 let endpoint = try LocalWhisperServer.shared.start(executable: server, model: modelURL)
                 let text = try transcribeWithServer(wav: wav, endpoint: endpoint)
                 return (TranscriptFilter.clean(text), Date().timeIntervalSince(started))
-            } catch let error as LocalServerStartError {
+            } catch {
+                LocalWhisperServer.shared.stop()
                 if let cli = executables.cli { return try transcribeWithCLI(wav: wav, model: modelURL, cli: cli) }
                 throw error
             }
@@ -258,12 +266,18 @@ private final class LocalWhisperServer {
         process.arguments = ["--host", "127.0.0.1", "--port", String(port), "-m", model.path,
                             "-bs", "1", "-bo", "1", "-nf", "--inference-path", route]
         process.standardOutput = FileHandle.nullDevice
-        process.standardError = FileHandle.nullDevice
-        do { try process.run() }
-        catch { throw LocalServerStartError.launch }
+        let stderrHandle = openServerLogHandle()
+        process.standardError = stderrHandle ?? FileHandle.nullDevice
+        do {
+            try process.run()
+            try? stderrHandle?.close()
+        } catch {
+            try? stderrHandle?.close()
+            throw LocalServerStartError.launch
+        }
 
         let readinessURL = URL(string: "http://127.0.0.1:\(port)/")!
-        let deadline = ProcessInfo.processInfo.systemUptime + 15
+        let deadline = ProcessInfo.processInfo.systemUptime + 30
         while ProcessInfo.processInfo.systemUptime < deadline {
             guard process.isRunning else {
                 let status = process.terminationStatus
@@ -304,6 +318,14 @@ private final class LocalWhisperServer {
             _ = Darwin.kill(process.processIdentifier, SIGKILL)
             process.waitUntilExit()
         }
+    }
+
+    private func openServerLogHandle() -> FileHandle? {
+        let logsDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs", isDirectory: true)
+        let logURL = logsDir.appendingPathComponent("rage-dictation-whisper-server.log")
+        try? FileManager.default.createDirectory(at: logsDir, withIntermediateDirectories: true)
+        guard FileManager.default.createFile(atPath: logURL.path, contents: nil) else { return nil }
+        return try? FileHandle(forWritingTo: logURL)
     }
 
     private func reservePort() throws -> UInt16 {

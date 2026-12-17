@@ -1,4 +1,5 @@
 import AppKit
+import Darwin
 import DictationCore
 import ServiceManagement
 import AudioToolbox
@@ -9,7 +10,6 @@ import ApplicationServices
 
 private let rightCommandDeviceMask: UInt64 = 0x10
 private let leftCommandDeviceMask: UInt64 = 0x08
-private let dictationEventTag: Int64 = 0x5261676544696374
 
 private let stateDirectory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["DICTATE_DIR"] ??
     FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share/rage-dictation").path, isDirectory: true)
@@ -17,6 +17,10 @@ private let stateDirectory = URL(fileURLWithPath: ProcessInfo.processInfo.enviro
 @main
 struct RageDictation {
     static func main() {
+        signal(SIGPIPE, SIG_IGN)
+        if CommandLine.arguments.contains("--vm-receiver") {
+            runVMReceiver()
+        }
         if CommandLine.arguments.contains("--transcribe") {
             guard CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--transcribe" else {
                 fputs("Usage: RageDictation --transcribe audio.wav [--stream] [--backend local|remote] [--model name]\n", stderr)
@@ -37,7 +41,7 @@ struct RageDictation {
     private static func transcribeFile(_ url: URL, stream: Bool) -> Int32 {
         do {
             let backend = Backend(rawValue: value("--backend") ?? "local") ?? .local
-            let model = value("--model") ?? "ggml-base.en"
+            let model = value("--model") ?? ModelCatalog.defaultModelName
             let source = try AVAudioFile(forReading: url)
             let format = source.processingFormat
             guard let channels = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4096),
@@ -93,15 +97,53 @@ struct RageDictation {
         guard let index = CommandLine.arguments.firstIndex(of: flag), index + 1 < CommandLine.arguments.count else { return nil }
         return CommandLine.arguments[index + 1]
     }
+
+    private static func runVMReceiver() -> Never {
+        let host = value("--host") ?? VMBridge.defaultHost
+        let port: UInt16
+        if let rawPort = value("--port") {
+            guard let parsed = UInt16(rawPort), parsed > 0 else {
+                fputs("Rage Dictation VM receiver: invalid --port \(rawPort)\n", stderr)
+                exit(2)
+            }
+            port = parsed
+        } else {
+            port = VMBridge.defaultPort
+        }
+        if !AXIsProcessTrusted() {
+            fputs("Rage Dictation VM receiver: Accessibility access is not enabled yet. Enable Rage Dictation in System Settings → Privacy & Security → Accessibility.\n", stderr)
+        }
+        fputs("Rage Dictation VM receiver: connecting to \(host):\(port)\n", stderr)
+        let client = VMBridgeClient(host: host, port: port) { text in
+            DispatchQueue.main.async { UnicodeTyper.type(text) }
+        }
+        var signalSources: [DispatchSourceSignal] = []
+        for sig in [SIGINT, SIGTERM] {
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            source.setEventHandler {
+                client.stop()
+                exit(0)
+            }
+            source.resume()
+            signalSources.append(source)
+        }
+        client.start()
+        withExtendedLifetime((client, signalSources)) {
+            RunLoop.main.run()
+        }
+        exit(0)
+    }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let defaults: UserDefaults = {
         if let index = CommandLine.arguments.firstIndex(of: "--defaults-suite"), index + 1 < CommandLine.arguments.count,
            let suite = UserDefaults(suiteName: CommandLine.arguments[index + 1]) { return suite }
         return .standard
     }()
     private var item: NSStatusItem!
+    private let statusMenu = NSMenu()
     private var hotkey: Any?
     private var audioQueue: AudioQueueRef?
     private let callbackQueue = DispatchQueue(label: "rage-dictation.capture")
@@ -114,35 +156,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var waveNextScroll = 0.0
     private var waveHeights = Array(repeating: 2.0, count: 24)
     private var samples: [Float] = []
+    private var sampleBaseFrame = 0
     private var captureSampleRate = 48_000
     private let captureLock = NSLock()
     private var segmenter: Segmenter?
     private var panel: NSPanel?
     private var releasedAt: Date?
     private var isRecording = false
-    private var takeInFlight = false
-    private var wasHotkeyDown = false
+    private var isHandsFree = false
+    private var activeTakeID: UInt64 = 0
+    private var hotkeyState = HotkeyStateMachine()
     private var takeBackend: Backend = .local
-    private var takeModel = "ggml-base.en"
+    private var takeModel = ModelCatalog.defaultModelName
     private var takeStreaming = true
+    private var vmBridge: VMBridgeServer?
+    private let downloader = ModelDownloader()
+    private var modelMenuItems: [String: NSMenuItem] = [:]
+    private var downloadError: String?
+    private var lastErrorMessage: String?
+    private var isShowingError = false
 
+    private var modelsDirectory: URL { stateDirectory.appendingPathComponent("models", isDirectory: true) }
     private var backend: Backend { Backend(rawValue: defaults.string(forKey: "backend") ?? "local") ?? .local }
-    private var models: [String] {
-        if backend == .remote {
-            return ["ggml-base.en", "ggml-tiny.en", "ggml-small.en", "ggml-large-v3-turbo-q5_0"]
-        }
-        let directory = stateDirectory.appendingPathComponent("models", isDirectory: true)
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
-        return names.filter { $0.hasPrefix("ggml-") && $0.hasSuffix(".bin") }
-            .map { String($0.dropLast(4)) }.sorted()
+    private var remoteModels: [String] {
+        ["ggml-large-v3-turbo-q5_0", "ggml-small.en", "ggml-base.en", "ggml-tiny.en"]
     }
     private var model: String {
-        let available = models
-        if let selection = defaults.string(forKey: "model.\(backend.rawValue)"), available.contains(selection) { return selection }
-        if available.contains("ggml-base.en") { return "ggml-base.en" }
-        return available.first ?? "ggml-base.en"
+        if backend == .remote {
+            let available = remoteModels
+            if let selection = defaults.string(forKey: "model.remote"), available.contains(selection) { return selection }
+            return available.first ?? ModelCatalog.defaultModelName
+        }
+        return ModelCatalog.resolveInitialLocalModel(savedName: defaults.string(forKey: "model.local"), modelsDir: modelsDirectory)
     }
     private var streaming: Bool { defaults.object(forKey: "streaming") as? Bool ?? true }
+    private var vmBridgeEnabled: Bool { defaults.bool(forKey: "vmBridgeEnabled") }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -154,7 +202,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             } else { button.title = "Rage Dictation" }
             button.toolTip = "Rage Dictation"
         }
-        item.menu = makeMenu()
+        updateVMBridge()
+        statusMenu.delegate = self
+        populateMenu(statusMenu)
+        item.menu = statusMenu
         if !CommandLine.arguments.contains("--no-hotkey") {
             installHotkey()
             requestPermissions()
@@ -162,6 +213,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        downloader.cancel()
+        vmBridge?.stop()
+        vmBridge = nil
         DispatchQueue.global(qos: .userInitiated).async {
             Transcriber.stopLocalServer()
             DispatchQueue.main.async { sender.reply(toApplicationShouldTerminate: true) }
@@ -169,11 +223,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         return .terminateLater
     }
 
-    private func makeMenu() -> NSMenu {
-        let menu = NSMenu()
+    func applicationWillTerminate(_ notification: Notification) {
+        downloader.cancel()
+        vmBridge?.stop()
+        vmBridge = nil
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        populateMenu(menu)
+    }
+
+    private func refreshMenu() {
+        populateMenu(statusMenu)
+    }
+
+    private func populateMenu(_ menu: NSMenu) {
+        menu.removeAllItems()
+        modelMenuItems.removeAll(keepingCapacity: true)
+        if !AXIsProcessTrusted() {
+            menu.addItem(NSMenuItem(title: "⚠️ Grant Accessibility to Type — Open Settings", action: #selector(openAccessibilitySettings), keyEquivalent: ""))
+            menu.addItem(.separator())
+        }
+        if isHandsFree {
+            menu.addItem(NSMenuItem(title: "Stop Hands-Free Recording", action: #selector(stopHandsFreeFromMenu), keyEquivalent: ""))
+            menu.addItem(.separator())
+        }
+        if let lastErrorMessage {
+            let errItem = NSMenuItem(title: "Last error: \(lastErrorMessage)", action: nil, keyEquivalent: "")
+            errItem.isEnabled = false
+            menu.addItem(errItem)
+            menu.addItem(.separator())
+        }
         let stream = NSMenuItem(title: "Streaming", action: #selector(toggleStreaming), keyEquivalent: "")
         stream.state = streaming ? .on : .off
         menu.addItem(stream)
+        let bridgeTitle = vmBridgeEnabled && (vmBridge?.isConnected == true)
+            ? "VM Bridge (Tart) — Connected"
+            : "VM Bridge (Tart)"
+        let bridgeItem = NSMenuItem(title: bridgeTitle, action: #selector(toggleVMBridge), keyEquivalent: "")
+        bridgeItem.state = vmBridgeEnabled ? .on : .off
+        menu.addItem(bridgeItem)
         menu.addItem(NSMenuItem(title: "Backend", action: nil, keyEquivalent: ""))
         for choice in [Backend.local, .remote] {
             let option = NSMenuItem(title: choice == .local ? "Local Whisper" : "Remote Whisper", action: #selector(selectBackend(_:)), keyEquivalent: "")
@@ -183,11 +272,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         menu.addItem(NSMenuItem(title: "Model", action: nil, keyEquivalent: ""))
         let selectedModel = model
-        for name in models {
-            let option = NSMenuItem(title: name, action: #selector(selectModel(_:)), keyEquivalent: "")
-            option.representedObject = name
-            option.state = selectedModel == name ? .on : .off
-            menu.addItem(option)
+        if backend == .remote {
+            for name in remoteModels {
+                let option = NSMenuItem(title: name, action: #selector(selectModel(_:)), keyEquivalent: "")
+                option.representedObject = name
+                option.state = selectedModel == name ? .on : .off
+                menu.addItem(option)
+            }
+        } else {
+            let activeDownload = downloader.activeModelName
+            let activeProgress = downloader.activeProgress
+            for entry in ModelCatalog.availableLocalModels(modelsDir: modelsDirectory) {
+                let installed = ModelCatalog.isInstalled(name: entry.name, modelsDir: modelsDirectory)
+                let title: String
+                let enabled: Bool
+                if activeDownload == entry.name {
+                    title = "\(entry.displayName) — Downloading \(Int((activeProgress * 100).rounded()))%"
+                    enabled = false
+                } else if installed {
+                    title = entry.sizeLabel == "Local" ? entry.displayName : "\(entry.displayName) (\(entry.sizeLabel))"
+                    enabled = true
+                } else {
+                    title = "\(entry.displayName) — Download (\(entry.sizeLabel))"
+                    enabled = activeDownload == nil
+                }
+                let option = NSMenuItem(title: title, action: #selector(selectModel(_:)), keyEquivalent: "")
+                option.representedObject = entry.name
+                option.state = (installed && selectedModel == entry.name) ? .on : .off
+                option.isEnabled = enabled
+                menu.addItem(option)
+                modelMenuItems[entry.name] = option
+            }
+            if let downloadError {
+                let errItem = NSMenuItem(title: "Download error: \(downloadError)", action: nil, keyEquivalent: "")
+                errItem.isEnabled = false
+                menu.addItem(errItem)
+            }
         }
         menu.addItem(NSMenuItem(title: "Last: \(defaults.string(forKey: "last") ?? "—")", action: nil, keyEquivalent: ""))
         let login = NSMenuItem(title: "Open at Login", action: #selector(toggleLogin), keyEquivalent: "")
@@ -196,41 +316,133 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit Rage Dictation", action: #selector(quit), keyEquivalent: "q"))
         menu.items.forEach { $0.target = self }
-        return menu
+        updateStatusButton()
     }
 
-    @objc private func toggleStreaming() { defaults.set(!streaming, forKey: "streaming"); item.menu = makeMenu() }
-    @objc private func selectBackend(_ sender: NSMenuItem) { defaults.set(sender.representedObject as? String, forKey: "backend"); item.menu = makeMenu() }
+    @objc private func openAccessibilitySettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    private func updateStatusButton() {
+        guard let button = item?.button else { return }
+        button.toolTip = isHandsFree ? "Rage Dictation — Hands-Free Listening (tap Right ⌘ to stop)" : "Rage Dictation"
+        button.contentTintColor = isHandsFree ? NSColor.systemGreen : nil
+    }
+
+    @objc private func stopHandsFreeFromMenu() {
+        hotkeyState.reset()
+        endRecording()
+    }
+    @objc private func toggleStreaming() { defaults.set(!streaming, forKey: "streaming"); refreshMenu() }
+    @objc private func toggleVMBridge() {
+        defaults.set(!vmBridgeEnabled, forKey: "vmBridgeEnabled")
+        updateVMBridge()
+        refreshMenu()
+    }
+    private func updateVMBridge() {
+        if vmBridgeEnabled {
+            if vmBridge == nil {
+                let server = VMBridgeServer { [weak self] _ in
+                    self?.refreshMenu()
+                }
+                server.start()
+                vmBridge = server
+            }
+        } else {
+            vmBridge?.stop()
+            vmBridge = nil
+        }
+    }
+    @objc private func selectBackend(_ sender: NSMenuItem) { defaults.set(sender.representedObject as? String, forKey: "backend"); refreshMenu() }
     @objc private func selectModel(_ sender: NSMenuItem) {
-        defaults.set(sender.representedObject as? String, forKey: "model.\(backend.rawValue)")
-        item.menu = makeMenu()
+        guard let name = sender.representedObject as? String else { return }
+        if backend == .remote {
+            defaults.set(name, forKey: "model.remote")
+            refreshMenu()
+            return
+        }
+        if ModelCatalog.isInstalled(name: name, modelsDir: modelsDirectory) {
+            defaults.set(name, forKey: "model.local")
+            downloadError = nil
+            refreshMenu()
+            DispatchQueue.global(qos: .utility).async {
+                Transcriber.prewarmLocalServer(model: name, stateDirectory: stateDirectory)
+            }
+            return
+        }
+        guard let entry = ModelCatalog.availableLocalModels(modelsDir: modelsDirectory).first(where: { $0.name == name }) else { return }
+        downloadError = nil
+        downloader.download(
+            model: entry,
+            to: modelsDirectory,
+            onProgress: { [weak self] progress in
+                guard let self else { return }
+                let pct = Int((progress * 100).rounded())
+                self.modelMenuItems[entry.name]?.title = "\(entry.displayName) — Downloading \(pct)%"
+            },
+            onComplete: { [weak self] result in
+                guard let self else { return }
+                switch result {
+                case .success:
+                    self.downloadError = nil
+                    self.defaults.set(entry.name, forKey: "model.local")
+                    self.refreshMenu()
+                    DispatchQueue.global(qos: .utility).async {
+                        Transcriber.prewarmLocalServer(model: entry.name, stateDirectory: stateDirectory)
+                    }
+                case .failure(let error):
+                    self.downloadError = error.localizedDescription
+                    self.refreshMenu()
+                }
+            }
+        )
+        refreshMenu()
     }
     @objc private func toggleLogin() {
         do {
             if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() }
             else { try SMAppService.mainApp.register() }
         } catch { showError("Login setting failed", detail: error.localizedDescription) }
-        item.menu = makeMenu()
+        refreshMenu()
     }
     @objc private func quit() { NSApp.terminate(nil) }
 
     private func installHotkey() {
         hotkey = NSEvent.addGlobalMonitorForEvents(matching: [.flagsChanged, .keyDown, .keyUp]) { [weak self] event in
             guard let self, let cgEvent = event.cgEvent,
-                  cgEvent.getIntegerValueField(.eventSourceUserData) != dictationEventTag else { return }
+                  cgEvent.getIntegerValueField(.eventSourceUserData) != UnicodeTyper.syntheticEventTag else { return }
             let flags = cgEvent.flags
             let rightCommand = flags.rawValue & rightCommandDeviceMask != 0
                 && flags.rawValue & leftCommandDeviceMask == 0
             let otherModifiers = flags.intersection([.maskControl, .maskAlternate, .maskShift, .maskSecondaryFn]).isEmpty
+            let action: HotkeyAction
             if event.type == .flagsChanged && event.keyCode == 54 {
-                let down = rightCommand && otherModifiers
-                if down && !self.wasHotkeyDown { self.beginRecording() }
-                if !down && self.wasHotkeyDown { self.endRecording() }
-                self.wasHotkeyDown = down
-            } else if self.wasHotkeyDown && (event.type == .keyDown || event.type == .flagsChanged) {
-                self.wasHotkeyDown = false
-                self.endRecording()
+                if rightCommand && otherModifiers {
+                    action = self.hotkeyState.rightCommandDown(at: event.timestamp)
+                } else {
+                    action = self.hotkeyState.rightCommandUp(at: event.timestamp)
+                }
+            } else if event.type == .keyDown || event.type == .flagsChanged {
+                action = self.hotkeyState.otherKeyOrModifierPressed(at: event.timestamp)
+            } else {
+                return
             }
+            self.handleHotkeyAction(action)
+        }
+    }
+
+    private func handleHotkeyAction(_ action: HotkeyAction) {
+        switch action {
+        case .none:
+            break
+        case .startRecording(let handsFree):
+            beginRecording(handsFree: handsFree)
+        case .stopRecording:
+            endRecording()
+        case .cancelQuickTap:
+            cancelQuickTap()
         }
     }
 
@@ -250,15 +462,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    private func beginRecording() {
-        guard !isRecording, !takeInFlight else { return }
+    private func beginRecording(handsFree: Bool = false) {
+        guard !isRecording else { return }
+        activeTakeID &+= 1
+        let takeID = activeTakeID
         isRecording = true
-        takeInFlight = true
+        isHandsFree = handsFree
         takeBackend = backend
         takeModel = model
-        takeStreaming = streaming
+        takeStreaming = handsFree ? true : streaming
+        captureLock.lock()
         samples.removeAll(keepingCapacity: true)
-        showPanel("Listening")
+        sampleBaseFrame = 0
+        captureLock.unlock()
+        lastErrorMessage = nil
+        refreshMenu()
+        showPanel("Listening", handsFree: handsFree)
         do {
             var format = AudioStreamBasicDescription(mSampleRate: defaultInputSampleRate(),
                 mFormatID: kAudioFormatLinearPCM,
@@ -273,8 +492,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             waveNextScroll = 0
             waveHeights = Array(repeating: 2, count: 24)
             segmenter = Segmenter(sampleRate: captureSampleRate) { [weak self] start, end, _ in
-                self?.submitSegment(start: start, end: end)
+                self?.submitSegment(start: start, end: end, takeID: takeID)
             }
+            let streamingForTake = takeStreaming
             let status = AudioQueueNewInputWithDispatchQueue(&audioQueue, &format, 0, callbackQueue) { [weak self] queue, buffer, timestamp, _, _ in
                 guard let self else { return }
                 let frames = Int(buffer.pointee.mAudioDataByteSize) / MemoryLayout<Float>.size
@@ -285,8 +505,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 let level = rms > 0 ? 20 * log10(Double(rms)) : -120
                 self.captureLock.lock()
                 self.samples.append(contentsOf: UnsafeBufferPointer(start: data, count: frames))
+                let totalFrames = self.sampleBaseFrame + self.samples.count
                 let now = timestamp.pointee.mFlags.contains(.hostTimeValid) ? AVAudioTime.seconds(forHostTime: timestamp.pointee.mHostTime) : ProcessInfo.processInfo.systemUptime
-                self.segmenter?.feed(frame: self.samples.count, level: level, now: now)
+                self.segmenter?.feed(frame: totalFrames, level: level, now: now)
+                if streamingForTake {
+                    let maxRetained = self.captureSampleRate * 15
+                    if self.samples.count > maxRetained {
+                        let drop = self.samples.count - maxRetained
+                        self.samples.removeFirst(drop)
+                        self.sampleBaseFrame += drop
+                    }
+                }
                 let current = ProcessInfo.processInfo.systemUptime
                 let elapsed = self.waveLastLevelTime.map { now - $0 } ?? 0
                 self.waveLastLevelTime = now
@@ -314,7 +543,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             let started = AudioQueueStart(queue, nil)
             guard started == noErr else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(started)) }
-        } catch { endRecording(); takeInFlight = false; showError("Could not start microphone", detail: error.localizedDescription) }
+        } catch {
+            hotkeyState.reset()
+            cancelQuickTap()
+            showError("Could not start microphone", detail: error.localizedDescription)
+        }
+    }
+
+    private func cancelQuickTap() {
+        guard isRecording else { return }
+        activeTakeID &+= 1
+        isRecording = false
+        isHandsFree = false
+        if let audioQueue {
+            _ = AudioQueueStop(audioQueue, true)
+            _ = AudioQueueDispose(audioQueue, true)
+            self.audioQueue = nil
+        }
+        captureLock.lock()
+        segmenter = nil
+        samples.removeAll(keepingCapacity: true)
+        sampleBaseFrame = 0
+        captureLock.unlock()
+        panel?.orderOut(nil)
+        refreshMenu()
     }
 
     private func defaultInputSampleRate() -> Double {
@@ -334,7 +586,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func endRecording() {
         guard isRecording else { return }
+        let takeID = activeTakeID
         isRecording = false
+        isHandsFree = false
         releasedAt = Date()
         if let audioQueue {
             _ = AudioQueueStop(audioQueue, true)
@@ -342,82 +596,100 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.audioQueue = nil
         }
         captureLock.lock()
-        segmenter?.flush(frame: samples.count, now: ProcessInfo.processInfo.systemUptime)
-        let audio = samples
+        let totalFrames = sampleBaseFrame + samples.count
+        segmenter?.flush(frame: totalFrames, now: ProcessInfo.processInfo.systemUptime)
+        let audio = takeStreaming ? [] : samples
         let rate = captureSampleRate
         let streamingEnabled = takeStreaming
+        let backendForTake = takeBackend
+        let modelForTake = takeModel
+        segmenter = nil
+        samples.removeAll(keepingCapacity: true)
+        sampleBaseFrame = 0
         captureLock.unlock()
-        guard !audio.isEmpty else { panel?.orderOut(nil); takeInFlight = false; return }
-        showPanel("Transcribing…")
+        refreshMenu()
+        guard totalFrames > 0 else { panel?.orderOut(nil); return }
+        showPanel("Transcribing…", handsFree: false)
         if streamingEnabled {
             streamQueue.async {
                 DispatchQueue.main.async {
+                    guard self.activeTakeID == takeID else { return }
                     let wholeTake = self.transcript.joined(separator: " ")
                     self.copyTake(wholeTake)
                     self.defaults.set(String(format: "%.1f s", Date().timeIntervalSince(self.releasedAt ?? Date())), forKey: "last")
                     self.panel?.orderOut(nil)
-                    self.takeInFlight = false
-                    self.item.menu = self.makeMenu()
+                    self.refreshMenu()
                 }
             }
         } else {
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
-                    let result = try Transcriber.transcribe(samples: audio, sampleRate: rate, backend: self.takeBackend, model: self.takeModel, stateDirectory: stateDirectory)
+                    let result = try Transcriber.transcribe(samples: audio, sampleRate: rate, backend: backendForTake, model: modelForTake, stateDirectory: stateDirectory)
                     DispatchQueue.main.async {
+                        guard self.activeTakeID == takeID else { return }
                         self.defaults.set(String(format: "%.1f s", result.elapsed), forKey: "last")
                         self.transcript = result.text.isEmpty ? [] : [result.text]
                         self.type(result.text)
                         self.copyTake(result.text)
                         self.panel?.orderOut(nil)
-                        self.takeInFlight = false
-                        self.item.menu = self.makeMenu()
+                        self.refreshMenu()
                     }
-                } catch { DispatchQueue.main.async { self.showError("Transcription failed", detail: error.localizedDescription); self.panel?.orderOut(nil); self.takeInFlight = false; self.item.menu = self.makeMenu() } }
+                } catch {
+                    self.logMessage("transcribe failed backend=\(backendForTake.rawValue) model=\(modelForTake) error=\(error.localizedDescription)")
+                    DispatchQueue.main.async {
+                        guard self.activeTakeID == takeID else { return }
+                        self.showError("Transcription failed", detail: error.localizedDescription)
+                        self.refreshMenu()
+                    }
+                }
             }
         }
     }
 
-    private func submitSegment(start: Int, end: Int) {
-        guard takeStreaming, end > start, start >= 0, end <= samples.count else { return }
-        let audio = Array(samples[start..<end])
+    private func submitSegment(start: Int, end: Int, takeID: UInt64) {
+        let lower = max(0, start - sampleBaseFrame)
+        let upper = min(samples.count, end - sampleBaseFrame)
+        guard takeStreaming, upper > lower else { return }
+        let audio = Array(samples[lower..<upper])
+        samples.removeFirst(upper)
+        sampleBaseFrame += upper
         let rate = captureSampleRate
+        let backendForTake = takeBackend
+        let modelForTake = takeModel
         streamQueue.async {
             do {
-                let result = try Transcriber.transcribe(samples: audio, sampleRate: rate, backend: self.takeBackend, model: self.takeModel, stateDirectory: stateDirectory)
+                let result = try Transcriber.transcribe(samples: audio, sampleRate: rate, backend: backendForTake, model: modelForTake, stateDirectory: stateDirectory)
                 guard !result.text.isEmpty else { return }
                 DispatchQueue.main.async {
+                    guard self.activeTakeID == takeID else { return }
                     let prefix = self.transcript.isEmpty ? "" : " "
                     self.transcript.append(result.text)
                     self.type(prefix + result.text)
                 }
             } catch {
-                DispatchQueue.main.async { self.showError("Transcription failed", detail: error.localizedDescription) }
+                self.logMessage("stream segment failed backend=\(backendForTake.rawValue) model=\(modelForTake) error=\(error.localizedDescription)")
+                DispatchQueue.main.async {
+                    guard self.activeTakeID == takeID else { return }
+                    self.showError("Transcription failed", detail: error.localizedDescription)
+                }
             }
         }
     }
 
     private func type(_ text: String) {
         guard !text.isEmpty else { return }
-        let source = CGEventSource(stateID: .hidSystemState)
-        let mapping = KeyboardMapping.currentLayout()
-        for scalar in text.unicodeScalars {
-            let string = scalar == "\n" ? "\r" : String(scalar)
-            let key = scalar == "\n" ? KeyboardMapping(keyCode: 36, shift: false, option: false) : mapping[scalar]
-            let utf16 = Array(string.utf16)
-            utf16.withUnsafeBufferPointer { buffer in
-                guard let pointer = buffer.baseAddress else { return }
-                for keyDown in [true, false] {
-                    guard let event = CGEvent(keyboardEventSource: source, virtualKey: key?.keyCode ?? 0, keyDown: keyDown) else { continue }
-                    event.flags = []
-                    if key?.shift == true { event.flags.insert(.maskShift) }
-                    if key?.option == true { event.flags.insert(.maskAlternate) }
-                    event.setIntegerValueField(.eventSourceUserData, value: dictationEventTag)
-                    if keyDown { event.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: pointer) }
-                    event.post(tap: .cghidEventTap)
-                }
-            }
+        let frontmost = NSWorkspace.shared.frontmostApplication
+        if UnicodeTyper.isTartVM(bundleIdentifier: frontmost?.bundleIdentifier,
+                                 localizedName: frontmost?.localizedName,
+                                 executableName: frontmost?.executableURL?.lastPathComponent) {
+            _ = vmBridge?.send(text)
+            return
         }
+        if !AXIsProcessTrusted() {
+            logMessage("local type skipped: Accessibility permission not granted (AXIsProcessTrusted=false)")
+            refreshMenu()
+        }
+        UnicodeTyper.type(text)
     }
 
     private func copyTake(_ text: String) {
@@ -427,11 +699,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         pasteboard.setString(text, forType: .string)
     }
 
-    private func showPanel(_ text: String) {
+    private func showPanel(_ text: String, handsFree: Bool = false) {
         let screen = NSScreen.main?.frame ?? .zero
         let rect = NSRect(x: screen.midX - 84, y: screen.minY + 80, width: 168, height: 44)
         if let panel, let view = panel.contentView as? WaveformView {
             view.message = text == "Listening" ? nil : text
+            view.handsFree = handsFree
             panel.setFrameOrigin(rect.origin)
             panel.orderFrontRegardless()
             return
@@ -445,12 +718,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         panel.hasShadow = true
         let view = WaveformView(frame: panel.contentView!.bounds)
         view.message = text == "Listening" ? nil : text
+        view.handsFree = handsFree
         panel.contentView = view
         panel.orderFrontRegardless()
         self.panel = panel
     }
 
+    private func logMessage(_ message: String) {
+        let logsDir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs", isDirectory: true)
+        let logURL = logsDir.appendingPathComponent("rage-dictation.log")
+        try? FileManager.default.createDirectory(at: logsDir, withIntermediateDirectories: true)
+        let line = "[\(ISO8601DateFormatter().string(from: Date()))] \(message)\n"
+        guard let data = line.data(using: .utf8) else { return }
+        if !FileManager.default.fileExists(atPath: logURL.path) {
+            FileManager.default.createFile(atPath: logURL.path, contents: data)
+            return
+        }
+        if let handle = try? FileHandle(forWritingTo: logURL) {
+            defer { try? handle.close() }
+            _ = try? handle.seekToEnd()
+            try? handle.write(contentsOf: data)
+        }
+    }
+
     private func showError(_ title: String, detail: String) {
+        panel?.orderOut(nil)
+        lastErrorMessage = "\(title): \(detail)"
+        logMessage("\(title): \(detail)")
+        updateStatusButton()
+        refreshMenu()
+        guard !isShowingError else { return }
+        isShowingError = true
+        defer { isShowingError = false }
+        NSApp.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = detail
@@ -462,17 +762,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 final class WaveformView: NSView {
     var heights = Array(repeating: 2.0, count: 24) { didSet { needsDisplay = true } }
     var message: String? { didSet { needsDisplay = true } }
+    var handsFree = false { didSet { needsDisplay = true } }
 
     override func draw(_ dirtyRect: NSRect) {
+        let pill = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.75, dy: 0.75), xRadius: bounds.height / 2, yRadius: bounds.height / 2)
         NSColor(calibratedWhite: 0.1, alpha: 0.88).setFill()
-        NSBezierPath(roundedRect: bounds, xRadius: bounds.height / 2, yRadius: bounds.height / 2).fill()
+        pill.fill()
+        if handsFree && message == nil {
+            NSColor.systemGreen.withAlphaComponent(0.9).setStroke()
+            pill.lineWidth = 1.5
+            pill.stroke()
+        }
         if let message {
             let attributes: [NSAttributedString.Key: Any] = [.font: NSFont.systemFont(ofSize: 14, weight: .medium), .foregroundColor: NSColor.white]
             let size = message.size(withAttributes: attributes)
             message.draw(at: NSPoint(x: (bounds.width - size.width) / 2, y: (bounds.height - size.height) / 2), withAttributes: attributes)
             return
         }
-        NSColor.white.setFill()
+        (handsFree ? NSColor.systemGreen : NSColor.white).setFill()
         for (index, height) in heights.enumerated() {
             let bar = NSRect(x: 13 + Double(index) * 6, y: (bounds.height - height) / 2, width: 3, height: height)
             NSBezierPath(roundedRect: bar, xRadius: 1.5, yRadius: 1.5).fill()
