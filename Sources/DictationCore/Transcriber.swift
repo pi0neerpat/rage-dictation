@@ -9,6 +9,13 @@ public enum Backend: String {
 public enum Transcriber {
     public static func stopLocalServer() { LocalWhisperServer.shared.stop() }
 
+    public static func prewarmLocalServer(model: String, stateDirectory: URL) {
+        let modelURL = ModelCatalog.modelPath(name: model, modelsDir: stateDirectory.appendingPathComponent("models", isDirectory: true))
+        guard FileManager.default.fileExists(atPath: modelURL.path),
+              let server = localExecutables(stateDirectory: stateDirectory).server else { return }
+        _ = try? LocalWhisperServer.shared.start(executable: server, model: modelURL)
+    }
+
     public static func transcribe(samples: [Float], sampleRate: Int, backend: Backend, model: String,
                                   stateDirectory: URL) throws -> (text: String, elapsed: TimeInterval) {
         let wav = FileManager.default.temporaryDirectory.appendingPathComponent("rage-dictation-\(UUID().uuidString).wav")
@@ -263,7 +270,7 @@ private final class LocalWhisperServer {
         catch { throw LocalServerStartError.launch }
 
         let readinessURL = URL(string: "http://127.0.0.1:\(port)/")!
-        let deadline = ProcessInfo.processInfo.systemUptime + 15
+        let deadline = ProcessInfo.processInfo.systemUptime + 30
         while ProcessInfo.processInfo.systemUptime < deadline {
             guard process.isRunning else {
                 let status = process.terminationStatus

@@ -34,8 +34,14 @@ old_preferences=$HOME/Library/Preferences/com.pi0neerpat.best-dictation.plist
 new_preferences=$HOME/Library/Preferences/com.pi0neerpat.rage-dictation.plist
 state=${DICTATE_DIR:-$HOME/.local/share/rage-dictation}
 models=$state/models
-model=$models/ggml-base.en.bin
-sha=a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002
+model_name=${MODEL:-ggml-large-v3-turbo-q5_0}
+model_name=${model_name%.bin}
+model=$models/$model_name.bin
+case $model_name in
+  ggml-large-v3-turbo-q5_0) sha=394221709cd5ad1f40c46e6031ca61bce88931e6e088c188294c6d5a55ffa7e2 ;;
+  ggml-base.en) sha=a03779c86df3323075f5e796cb2ce5029f00ec8869eee3fdfb897afe36c6d002 ;;
+  *) sha= ;;
+esac
 config=$HOME/.hammerspoon/init.lua
 legacy="^[[:space:]]*require[[:space:]]*\\([[:space:]]*('best-dictation'|\"best-dictation\")[[:space:]]*\\)[[:space:]]*$"
 build=
@@ -58,7 +64,12 @@ cleanup() {
 trap cleanup EXIT
 
 verified_model() {
-  [[ -f $1 ]] && printf '%s  %s\n' "$sha" "$1" | shasum -a 256 -c - >/dev/null
+  [[ -f $1 ]] || return 1
+  if [[ -n $sha ]]; then
+    printf '%s  %s\n' "$sha" "$1" | shasum -a 256 -c - >/dev/null
+  else
+    [[ -s $1 ]]
+  fi
 }
 
 build_app() {
@@ -107,7 +118,7 @@ if [[ $mode == --dry-run ]]; then
     echo 'Install whisper.cpp with Homebrew.'
   fi
   if verified_model "$model"; then echo "Reuse verified model at $model."
-  elif verified_model "$old_state/models/ggml-base.en.bin"; then echo "Reuse verified old model from $old_state/models."
+  elif verified_model "$old_state/models/$model_name.bin"; then echo "Reuse verified old model from $old_state/models."
   else echo "Download and verify $model."
   fi
   if [[ -x $prebuilt/Contents/MacOS/RageDictation ]]; then echo 'Use the prebuilt app.'
@@ -224,20 +235,20 @@ if ! command -v whisper-server >/dev/null && ! command -v whisper-cli >/dev/null
 fi
 if ! verified_model "$model"; then
   mkdir -p "$models"
-  if verified_model "$old_state/models/ggml-base.en.bin"; then
-    model_stage=$(mktemp "$models/.ggml-base.en.bin.XXXXXX")
-    cp -p "$old_state/models/ggml-base.en.bin" "$model_stage"
+  if verified_model "$old_state/models/$model_name.bin"; then
+    model_stage=$(mktemp "$models/.$model_name.bin.XXXXXX")
+    cp -p "$old_state/models/$model_name.bin" "$model_stage"
     mv -f "$model_stage" "$model"
     model_stage=
   else
     download=$(mktemp -d "$models/download.XXXXXX")
-    curl -fLsS --retry 2 -o "$download/ggml-base.en.bin" \
-      https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin
-    if ! verified_model "$download/ggml-base.en.bin"; then
-      echo 'The downloaded Whisper model failed SHA-256 verification.' >&2
+    curl -fLsS --retry 2 -o "$download/$model_name.bin" \
+      "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/$model_name.bin"
+    if ! verified_model "$download/$model_name.bin"; then
+      echo 'The downloaded Whisper model failed verification.' >&2
       exit 1
     fi
-    mv -f -- "$download/ggml-base.en.bin" "$model"
+    mv -f -- "$download/$model_name.bin" "$model"
   fi
 fi
 for tool in whisper-server whisper-cli; do

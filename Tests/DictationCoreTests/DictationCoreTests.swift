@@ -161,4 +161,221 @@ final class DictationCoreTests: XCTestCase {
         wait(for: [gotAfter], timeout: 3)
         XCTAssertEqual(receivedTexts, ["recovered"])
     }
+
+    func testHotkeyStateMachinePTTHoldAndQuickTapCancel() {
+        var sm = HotkeyStateMachine()
+        XCTAssertEqual(sm.rightCommandDown(at: 1.0), .startRecording(handsFree: false))
+        XCTAssertFalse(sm.isHandsFree)
+        XCTAssertEqual(sm.rightCommandUp(at: 1.5), .stopRecording)
+
+        XCTAssertEqual(sm.rightCommandDown(at: 2.0), .startRecording(handsFree: false))
+        XCTAssertEqual(sm.rightCommandUp(at: 2.1), .cancelQuickTap)
+        XCTAssertFalse(sm.isHandsFree)
+    }
+
+    func testHotkeyStateMachineDoubleTapHandsFreeAndSoloStop() {
+        var sm = HotkeyStateMachine()
+        // Tap 1
+        XCTAssertEqual(sm.rightCommandDown(at: 10.00), .startRecording(handsFree: false))
+        XCTAssertEqual(sm.rightCommandUp(at: 10.10), .cancelQuickTap)
+        // Tap 2 within 0.40s window enters hands-free
+        XCTAssertEqual(sm.rightCommandDown(at: 10.25), .startRecording(handsFree: true))
+        XCTAssertTrue(sm.isHandsFree)
+        XCTAssertEqual(sm.rightCommandUp(at: 10.35), .none)
+        XCTAssertTrue(sm.isHandsFree)
+
+        // Solo tap stops hands-free
+        XCTAssertEqual(sm.rightCommandDown(at: 20.00), .none)
+        XCTAssertTrue(sm.isHandsFree)
+        XCTAssertEqual(sm.rightCommandUp(at: 20.12), .stopRecording)
+        XCTAssertFalse(sm.isHandsFree)
+    }
+
+    func testHotkeyStateMachineIgnoresTypingAndChordsInHandsFree() {
+        var sm = HotkeyStateMachine()
+        XCTAssertEqual(sm.rightCommandDown(at: 1.00), .startRecording(handsFree: false))
+        XCTAssertEqual(sm.rightCommandUp(at: 1.10), .cancelQuickTap)
+        XCTAssertEqual(sm.rightCommandDown(at: 1.25), .startRecording(handsFree: true))
+        XCTAssertEqual(sm.rightCommandUp(at: 1.35), .none)
+
+        // Normal typing & other modifiers do not stop hands-free
+        XCTAssertEqual(sm.otherKeyOrModifierPressed(), .none)
+        XCTAssertTrue(sm.isHandsFree)
+
+        // Right-Cmd + C chord does not stop hands-free
+        XCTAssertEqual(sm.rightCommandDown(at: 2.00), .none)
+        XCTAssertEqual(sm.otherKeyOrModifierPressed(), .none)
+        XCTAssertEqual(sm.rightCommandUp(at: 2.15), .none)
+        XCTAssertTrue(sm.isHandsFree)
+
+        // Reset clears hands-free cleanly
+        sm.reset()
+        XCTAssertFalse(sm.isHandsFree)
+    }
+
+    func testHotkeyStateMachineSlowTapsAndKeyBetweenTapsDoNotTriggerHandsFree() {
+        var sm = HotkeyStateMachine()
+        // Slow second tap (> 0.40s) stays normal PTT
+        XCTAssertEqual(sm.rightCommandDown(at: 1.00), .startRecording(handsFree: false))
+        XCTAssertEqual(sm.rightCommandUp(at: 1.10), .cancelQuickTap)
+        XCTAssertEqual(sm.rightCommandDown(at: 1.60), .startRecording(handsFree: false))
+        XCTAssertFalse(sm.isHandsFree)
+        XCTAssertEqual(sm.rightCommandUp(at: 2.10), .stopRecording)
+
+        // Key press between quick taps resets double-tap window
+        XCTAssertEqual(sm.rightCommandDown(at: 3.00), .startRecording(handsFree: false))
+        XCTAssertEqual(sm.rightCommandUp(at: 3.10), .cancelQuickTap)
+        XCTAssertEqual(sm.otherKeyOrModifierPressed(), .none)
+        XCTAssertEqual(sm.rightCommandDown(at: 3.20), .startRecording(handsFree: false))
+        XCTAssertFalse(sm.isHandsFree)
+        XCTAssertEqual(sm.rightCommandUp(at: 3.25), .cancelQuickTap)
+
+        // Idle Right-Cmd + key chord cancels quick tap and ignores release
+        XCTAssertEqual(sm.rightCommandDown(at: 5.00), .startRecording(handsFree: false))
+        XCTAssertEqual(sm.otherKeyOrModifierPressed(), .cancelQuickTap)
+        XCTAssertEqual(sm.rightCommandUp(at: 5.10), .none)
+        XCTAssertFalse(sm.isHandsFree)
+    }
+
+    func testModelCatalogListsBuiltInAndCustomAndIgnoresPartFiles() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rage-models-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        try Data("x".utf8).write(to: dir.appendingPathComponent("ggml-custom.bin"))
+        try Data("partial".utf8).write(to: dir.appendingPathComponent("ggml-partial.bin.part"))
+        try Data("ignored".utf8).write(to: dir.appendingPathComponent("readme.txt"))
+
+        let models = ModelCatalog.availableLocalModels(modelsDir: dir)
+        let names = models.map(\.name)
+        XCTAssertEqual(Array(names.prefix(ModelCatalog.builtIn.count)), ModelCatalog.builtIn.map(\.name))
+        XCTAssertTrue(names.contains("ggml-custom"))
+        XCTAssertFalse(names.contains("ggml-partial"))
+        XCTAssertFalse(names.contains("ggml-partial.bin"))
+        XCTAssertTrue(ModelCatalog.isInstalled(name: "ggml-custom", modelsDir: dir))
+        XCTAssertFalse(ModelCatalog.isInstalled(name: "ggml-base.en", modelsDir: dir))
+    }
+
+    func testModelCatalogResolveInitialLocalModelPriority() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rage-resolve-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // Empty dir -> falls back to defaultModelName
+        XCTAssertEqual(ModelCatalog.resolveInitialLocalModel(savedName: nil, modelsDir: dir), ModelCatalog.defaultModelName)
+
+        // Only ggml-base.en installed -> picks installed model
+        try Data("base".utf8).write(to: dir.appendingPathComponent("ggml-base.en.bin"))
+        XCTAssertEqual(ModelCatalog.resolveInitialLocalModel(savedName: nil, modelsDir: dir), "ggml-base.en")
+
+        // Default model installed -> prefers default over base when no saved choice
+        try Data("turbo".utf8).write(to: dir.appendingPathComponent("\(ModelCatalog.defaultModelName).bin"))
+        XCTAssertEqual(ModelCatalog.resolveInitialLocalModel(savedName: nil, modelsDir: dir), ModelCatalog.defaultModelName)
+
+        // Saved choice installed -> honors saved choice
+        XCTAssertEqual(ModelCatalog.resolveInitialLocalModel(savedName: "ggml-base.en", modelsDir: dir), "ggml-base.en")
+
+        // Saved choice missing -> falls back to default
+        XCTAssertEqual(ModelCatalog.resolveInitialLocalModel(savedName: "ggml-small.en", modelsDir: dir), ModelCatalog.defaultModelName)
+    }
+
+    func testModelDownloaderAtomicDownloadAndHTTP404Cleanup() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("rage-dl-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // Minimal loopback HTTP server serving /ok.bin (200) and /missing.bin (404)
+        let listenFD = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        XCTAssertGreaterThanOrEqual(listenFD, 0)
+        defer { Darwin.close(listenFD) }
+        var one: Int32 = 1
+        _ = setsockopt(listenFD, SOL_SOCKET, SO_REUSEADDR, &one, socklen_t(MemoryLayout<Int32>.size))
+        var addr = sockaddr_in()
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = 0
+        inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr)
+        let bindRC = withUnsafePointer(to: &addr) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.bind(listenFD, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        XCTAssertEqual(bindRC, 0)
+        XCTAssertEqual(Darwin.listen(listenFD, 4), 0)
+        var actual = sockaddr_in()
+        var actualLen = socklen_t(MemoryLayout<sockaddr_in>.size)
+        _ = withUnsafeMutablePointer(to: &actual) {
+            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+                Darwin.getsockname(listenFD, $0, &actualLen)
+            }
+        }
+        let port = UInt16(bigEndian: actual.sin_port)
+        let payload = Data(repeating: 0x42, count: 16_384)
+
+        let serverQueue = DispatchQueue(label: "test.model-http")
+        serverQueue.async {
+            for _ in 0..<2 {
+                let cfd = Darwin.accept(listenFD, nil, nil)
+                guard cfd >= 0 else { break }
+                var reqBuf = [UInt8](repeating: 0, count: 2048)
+                let n = Darwin.read(cfd, &reqBuf, reqBuf.count)
+                let req = n > 0 ? String(decoding: reqBuf[0..<n], as: UTF8.self) : ""
+                var response: Data
+                if req.contains("GET /ok.bin ") {
+                    let header = "HTTP/1.1 200 OK\r\nContent-Length: \(payload.count)\r\nConnection: close\r\n\r\n"
+                    response = Data(header.utf8) + payload
+                } else {
+                    response = Data("HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\nConnection: close\r\n\r\nNot Found".utf8)
+                }
+                response.withUnsafeBytes { raw in
+                    guard let base = raw.baseAddress else { return }
+                    var sent = 0
+                    while sent < response.count {
+                        let written = Darwin.send(cfd, base.advanced(by: sent), response.count - sent, 0)
+                        if written <= 0 { break }
+                        sent += written
+                    }
+                }
+                Darwin.close(cfd)
+            }
+        }
+
+        let downloader = ModelDownloader()
+
+        // 1. Successful atomic download
+        let okModel = WhisperModel(name: "ggml-test-ok", displayName: "Test OK", sizeLabel: "16 KB",
+                                   downloadURL: URL(string: "http://127.0.0.1:\(port)/ok.bin")!)
+        let okDone = expectation(description: "download succeeded")
+        var sawProgress = false
+        var downloadedURL: URL?
+        downloader.download(model: okModel, to: dir, onProgress: { progress in
+            if progress > 0 { sawProgress = true }
+        }, onComplete: { result in
+            if case .success(let url) = result { downloadedURL = url }
+            okDone.fulfill()
+        })
+        wait(for: [okDone], timeout: 5)
+        XCTAssertTrue(sawProgress)
+        XCTAssertEqual(downloadedURL, dir.appendingPathComponent("ggml-test-ok.bin"))
+        XCTAssertEqual(try Data(contentsOf: dir.appendingPathComponent("ggml-test-ok.bin")), payload)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("ggml-test-ok.bin.part").path))
+
+        // 2. HTTP 404 fails cleanly with no leftover .bin or .part
+        let missingModel = WhisperModel(name: "ggml-test-404", displayName: "Test 404", sizeLabel: "0 B",
+                                        downloadURL: URL(string: "http://127.0.0.1:\(port)/missing.bin")!)
+        let failDone = expectation(description: "404 failed cleanly")
+        var failedWith404 = false
+        downloader.download(model: missingModel, to: dir, onProgress: { _ in }, onComplete: { result in
+            if case .failure(let error) = result,
+               let dlErr = error as? ModelDownloadError,
+               case .httpStatus(404) = dlErr {
+                failedWith404 = true
+            }
+            failDone.fulfill()
+        })
+        wait(for: [failDone], timeout: 5)
+        XCTAssertTrue(failedWith404)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("ggml-test-404.bin").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: dir.appendingPathComponent("ggml-test-404.bin.part").path))
+    }
 }
