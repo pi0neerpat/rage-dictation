@@ -5,3 +5,5 @@
 .build/
 /BestDictation.app/
 /RageDictation.app/
+
+dist/
