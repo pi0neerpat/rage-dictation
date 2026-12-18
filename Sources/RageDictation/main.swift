@@ -18,6 +18,9 @@ struct RageDictation {
     @MainActor
     static func main() {
         signal(SIGPIPE, SIG_IGN)
+        if CommandLine.arguments.contains("--vm-receiver") {
+            runVMReceiver()
+        }
         if CommandLine.arguments.contains("--transcribe") {
             guard CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--transcribe" else {
                 fputs("Usage: RageDictation --transcribe audio.wav [--stream] [--backend local|remote] [--model name]\n", stderr)
@@ -95,6 +98,43 @@ struct RageDictation {
         return CommandLine.arguments[index + 1]
     }
 
+    private static func runVMReceiver() -> Never {
+        let host = value("--host") ?? VMBridge.defaultHost
+        let port: UInt16
+        if let rawPort = value("--port") {
+            guard let parsed = UInt16(rawPort), parsed > 0 else {
+                fputs("Rage Dictation VM receiver: invalid --port \(rawPort)\n", stderr)
+                exit(2)
+            }
+            port = parsed
+        } else {
+            port = VMBridge.defaultPort
+        }
+        if !AXIsProcessTrusted() {
+            fputs("Rage Dictation VM receiver: Accessibility access is not enabled yet. Enable Rage Dictation in System Settings → Privacy & Security → Accessibility.\n", stderr)
+        }
+        fputs("Rage Dictation VM receiver: connecting to \(host):\(port)\n", stderr)
+        let client = VMBridgeClient(host: host, port: port) { text in
+            DispatchQueue.main.async { UnicodeTyper.type(text) }
+        }
+        var signalSources: [DispatchSourceSignal] = []
+        for sig in [SIGINT, SIGTERM] {
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            source.setEventHandler {
+                client.stop()
+                exit(0)
+            }
+            source.resume()
+            signalSources.append(source)
+        }
+        client.start()
+        withExtendedLifetime((client, signalSources)) {
+            RunLoop.main.run()
+        }
+        exit(0)
+    }
+
 }
 
 MainActor.assumeIsolated { RageDictation.main() }
@@ -136,6 +176,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var takeBackend: Backend = .local
     private var takeModel = ModelCatalog.defaultModelName
     private var takeStreaming = true
+    private var vmBridge: VMBridgeServer?
     private let downloader = ModelDownloader()
     private var modelMenuItems: [String: NSMenuItem] = [:]
     private var downloadError: String?
@@ -161,6 +202,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return localModel
     }
     private var streaming: Bool { defaults.object(forKey: "streaming") as? Bool ?? true }
+    private var vmBridgeEnabled: Bool { defaults.bool(forKey: "vmBridgeEnabled") }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -172,6 +214,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             } else { button.title = "Rage Dictation" }
             button.toolTip = "Rage Dictation"
         }
+        updateVMBridge()
         statusMenu.delegate = self
         populateMenu(statusMenu)
         item.menu = statusMenu
@@ -184,6 +227,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         cancelPendingPanel()
         downloader.cancel()
+        vmBridge?.stop()
+        vmBridge = nil
         stopHotkeyMonitoring()
         DispatchQueue.global(qos: .userInitiated).async {
             Transcriber.stopLocalServer()
@@ -195,6 +240,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     func applicationWillTerminate(_ notification: Notification) {
         cancelPendingPanel()
         downloader.cancel()
+        vmBridge?.stop()
+        vmBridge = nil
         stopHotkeyMonitoring()
     }
 
@@ -226,6 +273,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let stream = NSMenuItem(title: "Streaming", action: #selector(toggleStreaming), keyEquivalent: "")
         stream.state = streaming ? .on : .off
         menu.addItem(stream)
+        let bridgeTitle = vmBridgeEnabled && (vmBridge?.isConnected == true)
+            ? "VM Bridge (Tart) — Connected"
+            : "VM Bridge (Tart)"
+        let bridgeItem = NSMenuItem(title: bridgeTitle, action: #selector(toggleVMBridge), keyEquivalent: "")
+        bridgeItem.state = vmBridgeEnabled ? .on : .off
+        menu.addItem(bridgeItem)
         menu.addItem(NSMenuItem(title: "Backend", action: nil, keyEquivalent: ""))
         let backends: [Backend] = FileManager.default.fileExists(atPath: "/Volumes/My Shared Files/VMShare/.host-media/client.json")
             ? [.local, .remote] : [.local]
@@ -304,6 +357,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         endRecording()
     }
     @objc private func toggleStreaming() { defaults.set(!streaming, forKey: "streaming"); refreshMenu() }
+    @objc private func toggleVMBridge() {
+        defaults.set(!vmBridgeEnabled, forKey: "vmBridgeEnabled")
+        updateVMBridge()
+        refreshMenu()
+    }
+    private func updateVMBridge() {
+        if vmBridgeEnabled {
+            if vmBridge == nil {
+                let server = VMBridgeServer { [weak self] _ in
+                    self?.refreshMenu()
+                }
+                server.start()
+                vmBridge = server
+            }
+        } else {
+            vmBridge?.stop()
+            vmBridge = nil
+        }
+    }
     @objc private func selectBackend(_ sender: NSMenuItem) { defaults.set(sender.representedObject as? String, forKey: "backend"); refreshMenu() }
 
     @MainActor @objc private func openModels() { showSettings(.models) }
@@ -794,6 +866,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func type(_ text: String) {
         guard !text.isEmpty else { return }
+        let frontmost = NSWorkspace.shared.frontmostApplication
+        if UnicodeTyper.isTartVM(bundleIdentifier: frontmost?.bundleIdentifier,
+                                 localizedName: frontmost?.localizedName,
+                                 executableName: frontmost?.executableURL?.lastPathComponent) {
+            _ = vmBridge?.send(text)
+            return
+        }
         if !AXIsProcessTrusted() {
             logMessage("local type skipped: Accessibility permission not granted (AXIsProcessTrusted=false)")
             refreshMenu()
