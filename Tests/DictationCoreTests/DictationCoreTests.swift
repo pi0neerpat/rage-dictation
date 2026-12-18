@@ -8,6 +8,173 @@ final class DictationCoreTests: XCTestCase {
         XCTAssertEqual(TranscriptFilter.clean("[noise] ♪"), "")
     }
 
+    func testTranscriptFilterKeepsRealThankYouSentences() {
+        let sentence = "Hey John, thank you for reviewing this."
+        XCTAssertFalse(TranscriptFilter.isThankYouHallucinationCandidate(sentence))
+        XCTAssertEqual(TranscriptFilter.clean(sentence), sentence)
+        XCTAssertEqual(
+            TranscriptFilter.clean(
+                segments: [TranscriptSegment(text: sentence, noSpeechProb: 0.20, avgLogprob: -0.35)],
+                audioRMSdBFS: -40.0
+            ),
+            sentence
+        )
+    }
+
+    func testTranscriptFilterDropsLowConfidenceThankYouHallucinations() {
+        let candidates = ["Thank you.", "Thank you!", "Thanks.", "Thank you very much."]
+        for phrase in candidates {
+            XCTAssertTrue(TranscriptFilter.isThankYouHallucinationCandidate(phrase), "Expected candidate: \(phrase)")
+            XCTAssertEqual(
+                TranscriptFilter.clean(
+                    segments: [TranscriptSegment(text: phrase, noSpeechProb: 0.15, avgLogprob: -0.10)],
+                    audioRMSdBFS: -20.0
+                ),
+                ""
+            )
+            XCTAssertEqual(
+                TranscriptFilter.clean(
+                    segments: [TranscriptSegment(text: phrase, noSpeechProb: 0.02, avgLogprob: -0.30)],
+                    audioRMSdBFS: -20.0
+                ),
+                ""
+            )
+            XCTAssertEqual(
+                TranscriptFilter.clean(
+                    segments: [TranscriptSegment(text: phrase, noSpeechProb: 0.02, avgLogprob: -0.10)],
+                    audioRMSdBFS: -38.0
+                ),
+                ""
+            )
+            XCTAssertEqual(TranscriptFilter.clean(phrase, audioRMSdBFS: -34.0), "")
+        }
+    }
+
+    func testTranscriptFilterKeepsHighConfidenceStandaloneThankYou() {
+        XCTAssertEqual(
+            TranscriptFilter.clean(
+                segments: [TranscriptSegment(text: "Thank you.", noSpeechProb: 0.02, avgLogprob: -0.10)],
+                audioRMSdBFS: -18.0
+            ),
+            "Thank you."
+        )
+        XCTAssertEqual(TranscriptFilter.clean("Thank you.", audioRMSdBFS: -20.0), "Thank you.")
+    }
+
+    func testTranscriptFilterDropsTrailingLowConfidenceThankYou() {
+        let segments = [
+            TranscriptSegment(text: "Ship the release today.", noSpeechProb: 0.01, avgLogprob: -0.12),
+            TranscriptSegment(text: "Thank you.", noSpeechProb: 0.08, avgLogprob: -0.15),
+        ]
+        XCTAssertEqual(
+            TranscriptFilter.clean(segments: segments, audioRMSdBFS: -18.0),
+            "Ship the release today."
+        )
+        XCTAssertEqual(
+            TranscriptFilter.clean(
+                segments: [
+                    TranscriptSegment(text: "Ship the release today."),
+                    TranscriptSegment(text: "Thank you."),
+                ],
+                audioRMSdBFS: -18.0
+            ),
+            "Ship the release today."
+        )
+        XCTAssertEqual(
+            TranscriptFilter.clean(
+                segments: [
+                    TranscriptSegment(text: "Ship the release today.", noSpeechProb: 0.01, avgLogprob: -0.12),
+                    TranscriptSegment(text: "Thank you.", noSpeechProb: 0.02, avgLogprob: -0.10),
+                ],
+                audioRMSdBFS: -18.0
+            ),
+            "Ship the release today. Thank you."
+        )
+    }
+
+    func testTranscriptFilterDropsYouTubeOutrosStandaloneAndTrailing() {
+        for outro in ["Thanks for watching!", "Thank you for watching.", "Thanks for listening.", "Thank you for listening!"] {
+            XCTAssertEqual(TranscriptFilter.clean(outro), "")
+            XCTAssertEqual(TranscriptFilter.clean("Here is the update. \(outro)"), "Here is the update.")
+            XCTAssertEqual(
+                TranscriptFilter.clean(
+                    segments: [
+                        TranscriptSegment(text: "Here is the update.", noSpeechProb: 0.01, avgLogprob: -0.10),
+                        TranscriptSegment(text: outro, noSpeechProb: 0.01, avgLogprob: -0.05),
+                    ],
+                    audioRMSdBFS: -18.0
+                ),
+                "Here is the update."
+            )
+        }
+        XCTAssertEqual(
+            TranscriptFilter.clean("Thank you for watching the demo yesterday."),
+            "Thank you for watching the demo yesterday."
+        )
+    }
+
+    func testTranscriberParseServerResponseVerboseJSONAndFallback() throws {
+        let verboseJSON = """
+        {
+          "text": "Send the PR. Thank you.",
+          "segments": [
+            {"id": 0, "text": " Send the PR.", "no_speech_prob": 0.02, "avg_logprob": -0.12},
+            {"id": 1, "text": " Thank you.", "no_speech_prob": 0.25, "avg_logprob": -0.45}
+          ]
+        }
+        """
+        XCTAssertEqual(
+            Transcriber.parseServerResponse(Data(verboseJSON.utf8), audioRMSdBFS: -20.0),
+            "Send the PR."
+        )
+
+        let standaloneHighConf = """
+        {
+          "text": "Thank you.",
+          "segments": [
+            {"id": 0, "text": " Thank you.", "no_speech_prob": 0.01, "avg_logprob": -0.08}
+          ]
+        }
+        """
+        XCTAssertEqual(
+            Transcriber.parseServerResponse(Data(standaloneHighConf.utf8), audioRMSdBFS: -18.0),
+            "Thank you."
+        )
+
+        let plainJSON = #"{"text": "  Thank you.  "}"#
+        XCTAssertEqual(Transcriber.parseServerResponse(Data(plainJSON.utf8), audioRMSdBFS: -38.0), "")
+        XCTAssertEqual(Transcriber.parseServerResponse(Data(plainJSON.utf8), audioRMSdBFS: -20.0), "Thank you.")
+    }
+
+    func testTranscriberAudioStatsAndNearSilenceShortCircuit() throws {
+        let silent = [Float](repeating: 0.0, count: 1600)
+        let whisperQuiet = [Float](repeating: 0.001, count: 1600) // -60 dBFS
+        let speech = (0..<1600).map { Float(0.2 * sin(2.0 * .pi * 440.0 * Double($0) / 16_000.0)) }
+
+        let silentStats = Transcriber.audioStats(samples: silent)
+        XCTAssertLessThan(silentStats.rmsDBFS, -52.0)
+        XCTAssertLessThan(silentStats.peakDBFS, -38.0)
+        XCTAssertTrue(Transcriber.isNearSilence(samples: []))
+        XCTAssertTrue(Transcriber.isNearSilence(samples: silent))
+        XCTAssertTrue(Transcriber.isNearSilence(samples: whisperQuiet))
+
+        let speechStats = Transcriber.audioStats(samples: speech)
+        XCTAssertGreaterThan(speechStats.rmsDBFS, -20.0)
+        XCTAssertGreaterThan(speechStats.peakDBFS, -15.0)
+        XCTAssertFalse(Transcriber.isNearSilence(samples: speech))
+
+        let missingStateDir = FileManager.default.temporaryDirectory.appendingPathComponent("missing-\(UUID().uuidString)")
+        let result = try Transcriber.transcribe(
+            samples: silent,
+            sampleRate: 16_000,
+            backend: .local,
+            model: "nonexistent",
+            stateDirectory: missingStateDir
+        )
+        XCTAssertEqual(result.text, "")
+        XCTAssertEqual(result.elapsed, 0)
+    }
+
     func testSegmenterCutsAfterQuietAndFlushesRemainder() {
         var segments: [(Int, Int)] = []
         var segmenter = Segmenter(sampleRate: 1_000) { start, end, _ in segments.append((start, end)) }

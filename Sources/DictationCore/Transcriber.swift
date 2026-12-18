@@ -16,25 +16,51 @@ public enum Transcriber {
         _ = try? LocalWhisperServer.shared.start(executable: server, model: modelURL)
     }
 
+    public static func audioStats(samples: [Float]) -> (rmsDBFS: Double, peakDBFS: Double) {
+        guard !samples.isEmpty else { return (-120.0, -120.0) }
+        var sumSquares = 0.0
+        var peak = 0.0
+        for raw in samples {
+            let value = raw.isFinite ? abs(Double(raw)) : 0.0
+            sumSquares += value * value
+            if value > peak { peak = value }
+        }
+        let rms = sqrt(sumSquares / Double(samples.count))
+        let rmsDBFS = rms > 1e-6 ? max(-120.0, 20.0 * log10(rms)) : -120.0
+        let peakDBFS = peak > 1e-6 ? max(-120.0, 20.0 * log10(peak)) : -120.0
+        return (rmsDBFS, peakDBFS)
+    }
+
+    public static func isNearSilence(samples: [Float]) -> Bool {
+        if samples.isEmpty { return true }
+        let stats = audioStats(samples: samples)
+        return stats.rmsDBFS < -52.0 && stats.peakDBFS < -38.0
+    }
+
     public static func transcribe(samples: [Float], sampleRate: Int, backend: Backend, model: String,
                                   stateDirectory: URL) throws -> (text: String, elapsed: TimeInterval) {
+        let stats = audioStats(samples: samples)
+        if samples.isEmpty || (stats.rmsDBFS < -52.0 && stats.peakDBFS < -38.0) {
+            return ("", 0)
+        }
         let wav = FileManager.default.temporaryDirectory.appendingPathComponent("rage-dictation-\(UUID().uuidString).wav")
         defer { try? FileManager.default.removeItem(at: wav) }
         try writeWAV(samples: samples, sampleRate: sampleRate, to: wav)
-        return try transcribeNormalized(wav: wav, backend: backend, model: model, stateDirectory: stateDirectory)
+        return try transcribeNormalized(wav: wav, backend: backend, model: model, stateDirectory: stateDirectory,
+                                        audioRMSdBFS: stats.rmsDBFS)
     }
 
     private static func transcribeNormalized(wav: URL, backend: Backend, model: String,
-                                             stateDirectory: URL) throws -> (text: String, elapsed: TimeInterval) {
+                                             stateDirectory: URL, audioRMSdBFS: Double?) throws -> (text: String, elapsed: TimeInterval) {
         switch backend {
-        case .local: return try local(wav: wav, model: model, stateDirectory: stateDirectory)
+        case .local: return try local(wav: wav, model: model, stateDirectory: stateDirectory, audioRMSdBFS: audioRMSdBFS)
         case .remote:
             stopLocalServer()
-            return try remote(wav: wav, model: model)
+            return try remote(wav: wav, model: model, audioRMSdBFS: audioRMSdBFS)
         }
     }
 
-    private static func local(wav: URL, model: String, stateDirectory: URL) throws -> (text: String, elapsed: TimeInterval) {
+    private static func local(wav: URL, model: String, stateDirectory: URL, audioRMSdBFS: Double?) throws -> (text: String, elapsed: TimeInterval) {
         let modelName = model.hasSuffix(".bin") ? model : model + ".bin"
         guard URL(fileURLWithPath: modelName).lastPathComponent == modelName else {
             throw TranscriptionError.invalidModel(model)
@@ -48,25 +74,27 @@ public enum Transcriber {
         if let server = executables.server {
             do {
                 let endpoint = try LocalWhisperServer.shared.start(executable: server, model: modelURL)
-                let text = try transcribeWithServer(wav: wav, endpoint: endpoint)
-                return (TranscriptFilter.clean(text), Date().timeIntervalSince(started))
+                let text = try transcribeWithServer(wav: wav, endpoint: endpoint, audioRMSdBFS: audioRMSdBFS)
+                return (text, Date().timeIntervalSince(started))
             } catch {
                 LocalWhisperServer.shared.stop()
-                if let cli = executables.cli { return try transcribeWithCLI(wav: wav, model: modelURL, cli: cli) }
+                if let cli = executables.cli {
+                    return try transcribeWithCLI(wav: wav, model: modelURL, cli: cli, audioRMSdBFS: audioRMSdBFS)
+                }
                 throw error
             }
         }
         LocalWhisperServer.shared.stop()
         guard let cli = executables.cli else { throw TranscriptionError.missingExecutable("whisper-cli or whisper-server") }
-        return try transcribeWithCLI(wav: wav, model: modelURL, cli: cli)
+        return try transcribeWithCLI(wav: wav, model: modelURL, cli: cli, audioRMSdBFS: audioRMSdBFS)
     }
 
-    private static func transcribeWithCLI(wav: URL, model: URL, cli: URL) throws -> (text: String, elapsed: TimeInterval) {
+    private static func transcribeWithCLI(wav: URL, model: URL, cli: URL, audioRMSdBFS: Double?) throws -> (text: String, elapsed: TimeInterval) {
         let outputDirectory = FileManager.default.temporaryDirectory.appendingPathComponent("rage-dictation-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: outputDirectory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: outputDirectory) }
         let outputPrefix = outputDirectory.appendingPathComponent("transcript").path
-        let arguments = ["-m", model.path, "-f", wav.path, "-of", outputPrefix, "-otxt", "-nt", "-bs", "1", "-bo", "1", "-nf"]
+        let arguments = ["-m", model.path, "-f", wav.path, "-of", outputPrefix, "-otxt", "-nt", "-bs", "1", "-bo", "1", "-nf", "-sns"]
         let started = Date()
         let process = Process()
         process.executableURL = cli
@@ -80,14 +108,14 @@ public enum Transcriber {
         }
         let textURL = URL(fileURLWithPath: outputPrefix + ".txt")
         let text = try String(contentsOf: textURL, encoding: .utf8)
-        return (TranscriptFilter.clean(text), Date().timeIntervalSince(started))
+        return (TranscriptFilter.clean(text, audioRMSdBFS: audioRMSdBFS), Date().timeIntervalSince(started))
     }
 
-    private static func transcribeWithServer(wav: URL, endpoint: LocalWhisperServer.Endpoint) throws -> String {
+    private static func transcribeWithServer(wav: URL, endpoint: LocalWhisperServer.Endpoint, audioRMSdBFS: Double?) throws -> String {
         let boundary = "----RageDictation\(UUID().uuidString)"
         var body = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\nContent-Type: audio/wav\r\n\r\n".utf8)
         body.append(try Data(contentsOf: wav))
-        body.append(Data("\r\n--\(boundary)--\r\n".utf8))
+        body.append(Data("\r\n--\(boundary)\r\nContent-Disposition: form-data; name=\"response_format\"\r\n\r\nverbose_json\r\n--\(boundary)--\r\n".utf8))
         var request = URLRequest(url: endpoint.inferenceURL, timeoutInterval: 180)
         request.httpMethod = "POST"
         request.setValue("multipart/form-data; boundary=\(boundary)", forHTTPHeaderField: "Content-Type")
@@ -96,13 +124,29 @@ public enum Transcriber {
         guard let status = (response as? HTTPURLResponse)?.statusCode, (200..<300).contains(status) else {
             throw TranscriptionError.localServerResponse
         }
-        let raw = String(decoding: data, as: UTF8.self)
-        if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-           let text = object["text"] as? String { return text }
-        return raw
+        return parseServerResponse(data, audioRMSdBFS: audioRMSdBFS)
     }
 
-    private static func remote(wav: URL, model: String) throws -> (text: String, elapsed: TimeInterval) {
+    public static func parseServerResponse(_ data: Data, audioRMSdBFS: Double?) -> String {
+        if let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            if let rawSegments = object["segments"] as? [[String: Any]] {
+                let segments = rawSegments.map { item in
+                    TranscriptSegment(
+                        text: item["text"] as? String ?? "",
+                        noSpeechProb: (item["no_speech_prob"] as? NSNumber)?.doubleValue,
+                        avgLogprob: (item["avg_logprob"] as? NSNumber)?.doubleValue
+                    )
+                }
+                return TranscriptFilter.clean(segments: segments, audioRMSdBFS: audioRMSdBFS)
+            }
+            if let text = object["text"] as? String {
+                return TranscriptFilter.clean(text, audioRMSdBFS: audioRMSdBFS)
+            }
+        }
+        return TranscriptFilter.clean(String(decoding: data, as: UTF8.self), audioRMSdBFS: audioRMSdBFS)
+    }
+
+    private static func remote(wav: URL, model: String, audioRMSdBFS: Double?) throws -> (text: String, elapsed: TimeInterval) {
         let modelName = model.hasSuffix(".bin") ? model : model + ".bin"
         guard URL(fileURLWithPath: modelName).lastPathComponent == modelName else {
             throw TranscriptionError.invalidModel(model)
@@ -144,7 +188,7 @@ public enum Transcriber {
         }
         let output = remoteWAV.appendingPathExtension("txt")
         let text = try String(contentsOf: output, encoding: .utf8)
-        return (TranscriptFilter.clean(text), Date().timeIntervalSince(started))
+        return (TranscriptFilter.clean(text, audioRMSdBFS: audioRMSdBFS), Date().timeIntervalSince(started))
     }
 
     private static func call(_ address: String, token: String, method: String = "GET",
@@ -264,7 +308,7 @@ private final class LocalWhisperServer {
         let process = Process()
         process.executableURL = executable
         process.arguments = ["--host", "127.0.0.1", "--port", String(port), "-m", model.path,
-                            "-bs", "1", "-bo", "1", "-nf", "--inference-path", route]
+                            "-bs", "1", "-bo", "1", "-nf", "-sns", "--inference-path", route]
         process.standardOutput = FileHandle.nullDevice
         let stderrHandle = openServerLogHandle()
         process.standardError = stderrHandle ?? FileHandle.nullDevice
