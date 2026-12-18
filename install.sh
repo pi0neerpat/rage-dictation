@@ -2,13 +2,12 @@
 set -euo pipefail
 
 usage() {
-  echo "Usage: $0 [--dry-run | --build-app | --vm-receiver]"
+  echo "Usage: $0 [--dry-run | --build-app]"
   echo '  --build-app     Build a signed RageDictation.app in the source directory.'
-  echo '  --vm-receiver   Install RageDictation.app and LaunchAgent in a Tart VM (no Whisper).'
 }
 
 case ${1:-} in
-  ''|--dry-run|--build-app|--vm-receiver) ;;
+  ''|--dry-run|--build-app) ;;
   -h|--help) usage; exit 0 ;;
   *) usage >&2; exit 2 ;;
 esac
@@ -30,8 +29,9 @@ prebuilt=$source_dir/RageDictation.app
 app=$HOME/Applications/RageDictation.app
 old_app=$HOME/Applications/BestDictation.app
 old_state=$HOME/.local/share/best-dictation
-old_preferences=$HOME/Library/Preferences/com.pi0neerpat.best-dictation.plist
-new_preferences=$HOME/Library/Preferences/com.pi0neerpat.rage-dictation.plist
+best_preferences=$HOME/Library/Preferences/com.pi0neerpat.best-dictation.plist
+rage_preferences=$HOME/Library/Preferences/com.pi0neerpat.rage-dictation.plist
+new_preferences=$HOME/Library/Preferences/com.patrickgallagher.ragedictation.app.plist
 state=${DICTATE_DIR:-$HOME/.local/share/rage-dictation}
 models=$state/models
 model_name=${MODEL:-ggml-large-v3-turbo-q5_0}
@@ -85,7 +85,11 @@ build_app() {
   bin=$(swift build --package-path "$source_dir" -c release --show-bin-path)
   cp "$bin/RageDictation" "$bundle/Contents/MacOS/"
   cp "$source_dir/Info.plist" "$bundle/Contents/"
-  cp "$source_dir/docs/rage-dictation.icns" "$bundle/Contents/Resources/AppIcon.icns"
+  if [[ -d $source_dir/Resources/Assets.xcassets ]]; then
+    xcrun actool --compile "$bundle/Contents/Resources" --platform macosx --minimum-deployment-target 13.0 --app-icon AppIcon --output-partial-info-plist "$build/assetcatalog_generated_info.plist" "$source_dir/Resources/Assets.xcassets" >/dev/null
+  else
+    cp "$source_dir/docs/rage-dictation.icns" "$bundle/Contents/Resources/AppIcon.icns"
+  fi
   cp "$source_dir/docs/rage-menu-template.tiff" "$bundle/Contents/Resources/"
   codesign --force --sign - "$bundle"
   codesign --verify --strict "$bundle"
@@ -128,7 +132,10 @@ if [[ $mode == --dry-run ]]; then
   if [[ -d $old_state && $state == "$HOME/.local/share/rage-dictation" ]]; then
     echo "Migrate missing models from $old_state/models after installation."
   fi
-  if [[ -f $old_preferences ]]; then echo "Merge missing settings from $old_preferences."; fi
+  if [[ ! -f $new_preferences ]]; then
+    [[ -f $rage_preferences ]] && echo "Migrate settings from $rage_preferences."
+    [[ -f $best_preferences ]] && echo "Migrate settings from $best_preferences."
+  fi
   if has_legacy_require; then echo "Offer to remove the Best Dictation require from $config."; fi
   echo "Install and launch $app."
   exit 0
@@ -145,61 +152,6 @@ if [[ $mode == --build-app ]]; then
   exit 0
 fi
 
-if [[ $mode == --vm-receiver ]]; then
-  label=com.pi0neerpat.rage-dictation.vm-receiver
-  plist=$HOME/Library/LaunchAgents/$label.plist
-  log=$HOME/Library/Logs/rage-dictation-vm-receiver.log
-  if [[ -e $app || -L $app ]]; then
-    bundle_id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null || true)
-    if [[ -L $app || $bundle_id != com.pi0neerpat.rage-dictation ]]; then
-      echo "Move the existing $app before installing." >&2
-      exit 1
-    fi
-  fi
-  launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
-  if pgrep -f 'RageDictation[.]app/Contents/MacOS/RageDictation' >/dev/null; then
-    echo 'Quit Rage Dictation before installing the VM receiver.' >&2
-    exit 1
-  fi
-  install_app_bundle
-  mkdir -p "$HOME/Library/LaunchAgents" "$HOME/Library/Logs"
-  cat >"$plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>Label</key>
-    <string>$label</string>
-    <key>ProgramArguments</key>
-    <array>
-        <string>$app/Contents/MacOS/RageDictation</string>
-        <string>--vm-receiver</string>
-    </array>
-    <key>RunAtLoad</key>
-    <true/>
-    <key>KeepAlive</key>
-    <true/>
-    <key>StandardOutPath</key>
-    <string>$log</string>
-    <key>StandardErrorPath</key>
-    <string>$log</string>
-</dict>
-</plist>
-PLIST
-  for try in 1 2 3 4 5; do
-    launchctl bootstrap "gui/$(id -u)" "$plist" && break
-    if [[ $try -eq 5 ]]; then
-      echo "Could not start $label LaunchAgent." >&2
-      exit 1
-    fi
-    sleep 1
-  done
-  echo "Installed VM receiver LaunchAgent: $plist"
-  echo "Log: $log"
-  echo "Grant Accessibility access to $app in System Settings → Privacy & Security → Accessibility (re-grant after rebuilds)."
-  exit 0
-fi
-
 if [[ -e $old_app || -L $old_app ]]; then
   old_bundle_id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$old_app/Contents/Info.plist" 2>/dev/null || true)
   if [[ -L $old_app || $old_bundle_id != com.pi0neerpat.best-dictation ]]; then
@@ -213,7 +165,7 @@ if [[ -e $old_app || -L $old_app ]]; then
 fi
 if [[ -e $app || -L $app ]]; then
   bundle_id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null || true)
-  if [[ -L $app || $bundle_id != com.pi0neerpat.rage-dictation ]]; then
+  if [[ -L $app || ( $bundle_id != com.pi0neerpat.rage-dictation && $bundle_id != com.patrickgallagher.ragedictation.app ) ]]; then
     echo "Move the existing $app before installing." >&2
     exit 1
   fi
@@ -274,18 +226,25 @@ if [[ -d $old_state && $state == "$HOME/.local/share/rage-dictation" ]]; then
     fi
   done
 fi
-if [[ -f $old_preferences ]]; then
+if [[ ! -f $new_preferences && ( -f $rage_preferences || -f $best_preferences ) ]]; then
   mkdir -p "$(dirname "$new_preferences")"
   preference_stage=$(mktemp "$(dirname "$new_preferences")/.rage-preferences.XXXXXX")
-  if [[ -f $new_preferences ]]; then cp -p "$new_preferences" "$preference_stage"
-  else cp -p "$old_preferences" "$preference_stage"; fi
+  plutil -create xml1 "$preference_stage"
   for key in backend model.local model.remote streaming last; do
-    if /usr/libexec/PlistBuddy -c "Print :$key" "$old_preferences" >/dev/null 2>&1 &&
-       ! /usr/libexec/PlistBuddy -c "Print :$key" "$preference_stage" >/dev/null 2>&1; then
-      value=$(/usr/libexec/PlistBuddy -c "Print :$key" "$old_preferences")
+    value=
+    key_path=${key//./\\.}
+    found=false
+    for source in "$rage_preferences" "$best_preferences"; do
+      if [[ -f $source ]] && /usr/libexec/PlistBuddy -c "Print :$key" "$source" >/dev/null 2>&1; then
+        value=$(plutil -extract "$key_path" raw "$source")
+        found=true
+        break
+      fi
+    done
+    if [[ $found == true ]]; then
       case $key in
-        streaming) /usr/libexec/PlistBuddy -c "Add :$key bool $value" "$preference_stage" ;;
-        *) /usr/libexec/PlistBuddy -c "Add :$key string $value" "$preference_stage" ;;
+        streaming) plutil -insert "$key_path" -bool "$value" "$preference_stage" ;;
+        *) plutil -insert "$key_path" -string "$value" "$preference_stage" ;;
       esac
     fi
   done

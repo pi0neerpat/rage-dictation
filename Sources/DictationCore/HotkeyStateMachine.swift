@@ -7,9 +7,20 @@ public enum HotkeyAction: Equatable {
     case cancelQuickTap
 }
 
+public struct HotkeyDecision: Equatable {
+    public let action: HotkeyAction
+    public let consumeEvent: Bool
+
+    public init(action: HotkeyAction, consumeEvent: Bool) {
+        self.action = action
+        self.consumeEvent = consumeEvent
+    }
+}
+
 public struct HotkeyStateMachine {
     public let maxTapDuration: TimeInterval
     public let doubleTapWindow: TimeInterval
+    public let doubleTapSuppressionWindow: TimeInterval
 
     private enum State: Equatable {
         case idle
@@ -23,6 +34,7 @@ public struct HotkeyStateMachine {
 
     private var state: State = .idle
     private var lastQuickTapUpTime: TimeInterval?
+    private var suppressingRelease = false
 
     public var isHandsFree: Bool {
         switch state {
@@ -33,31 +45,42 @@ public struct HotkeyStateMachine {
         }
     }
 
-    public init(maxTapDuration: TimeInterval = 0.30, doubleTapWindow: TimeInterval = 0.40) {
+    public init(maxTapDuration: TimeInterval = 0.30, doubleTapWindow: TimeInterval = 0.40,
+                doubleTapSuppressionWindow: TimeInterval = 0.75) {
         self.maxTapDuration = maxTapDuration
         self.doubleTapWindow = doubleTapWindow
+        self.doubleTapSuppressionWindow = doubleTapSuppressionWindow
     }
 
-    public mutating func rightCommandDown(at now: TimeInterval) -> HotkeyAction {
+    public mutating func rightCommandDown(at now: TimeInterval) -> HotkeyDecision {
         switch state {
         case .idle:
-            if let lastUp = lastQuickTapUpTime, now - lastUp <= doubleTapWindow {
-                lastQuickTapUpTime = nil
-                state = .handsFreeEntering
-                return .startRecording(handsFree: true)
-            }
+            let timeSinceLastTap = lastQuickTapUpTime.map { now - $0 } ?? .infinity
             lastQuickTapUpTime = nil
+            if timeSinceLastTap <= doubleTapWindow {
+                state = .handsFreeEntering
+                suppressingRelease = true
+                return HotkeyDecision(action: .startRecording(handsFree: true), consumeEvent: true)
+            }
             state = .pttDown(downTime: now)
-            return .startRecording(handsFree: false)
+            suppressingRelease = timeSinceLastTap <= doubleTapSuppressionWindow
+            return HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: suppressingRelease)
         case .handsFree:
             state = .handsFreeStopCandidate
-            return .none
+            suppressingRelease = true
+            return HotkeyDecision(action: .none, consumeEvent: true)
         case .pttDown, .chordIgnored, .handsFreeEntering, .handsFreeStopCandidate, .handsFreeChord:
-            return .none
+            return HotkeyDecision(action: .none, consumeEvent: suppressingRelease)
         }
     }
 
-    public mutating func rightCommandUp(at now: TimeInterval) -> HotkeyAction {
+    public mutating func rightCommandUp(at now: TimeInterval) -> HotkeyDecision {
+        let consumeEvent = suppressingRelease
+        suppressingRelease = false
+        return HotkeyDecision(action: releaseAction(at: now), consumeEvent: consumeEvent)
+    }
+
+    private mutating func releaseAction(at now: TimeInterval) -> HotkeyAction {
         switch state {
         case .pttDown(let downTime):
             state = .idle
@@ -86,7 +109,12 @@ public struct HotkeyStateMachine {
         }
     }
 
-    public mutating func otherKeyOrModifierPressed(at time: TimeInterval) -> HotkeyAction {
+    public mutating func otherKeyOrModifierPressed(at time: TimeInterval) -> HotkeyDecision {
+        suppressingRelease = false
+        return HotkeyDecision(action: chordAction(at: time), consumeEvent: false)
+    }
+
+    private mutating func chordAction(at time: TimeInterval) -> HotkeyAction {
         switch state {
         case .idle:
             lastQuickTapUpTime = nil
@@ -113,5 +141,6 @@ public struct HotkeyStateMachine {
     public mutating func reset() {
         state = .idle
         lastQuickTapUpTime = nil
+        suppressingRelease = false
     }
 }

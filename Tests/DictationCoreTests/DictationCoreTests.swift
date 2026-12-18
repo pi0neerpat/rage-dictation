@@ -35,177 +35,51 @@ final class DictationCoreTests: XCTestCase {
         XCTAssertLessThan(segments[0].1, 9_100)
     }
 
-    func testIsTartVMMatching() {
-        XCTAssertTrue(UnicodeTyper.isTartVM(bundleIdentifier: nil, localizedName: "tart", executableName: "tart"))
-        XCTAssertTrue(UnicodeTyper.isTartVM(bundleIdentifier: nil, localizedName: "Tart", executableName: nil))
-        XCTAssertTrue(UnicodeTyper.isTartVM(bundleIdentifier: "org.cirruslabs.tart", localizedName: "VM", executableName: "Runner"))
-        XCTAssertFalse(UnicodeTyper.isTartVM(bundleIdentifier: "com.apple.Terminal", localizedName: "Terminal", executableName: "Terminal"))
-        XCTAssertFalse(UnicodeTyper.isTartVM(bundleIdentifier: nil, localizedName: nil, executableName: nil))
-    }
-
-    func testVMBridgeRoundTripAndUnicode() {
-        let connected = expectation(description: "client connected")
-        let received = expectation(description: "received all chunks")
-        let samples = ["Hello, world!", "Smart quotes “test” — café 🚀", "line 1\nline 2"]
-        var got: [String] = []
-        let lock = NSLock()
-
-        let server = VMBridgeServer(host: "127.0.0.1", port: 0, retryInterval: 0.1) { isConnected in
-            if isConnected { connected.fulfill() }
-        }
-        server.start()
-        defer { server.stop() }
-        XCTAssertGreaterThan(server.boundPort, 0)
-
-        let client = VMBridgeClient(host: "127.0.0.1", port: server.boundPort, reconnectInterval: 0.1) { text in
-            lock.lock()
-            got.append(text)
-            let done = got.count == samples.count
-            lock.unlock()
-            if done { received.fulfill() }
-        }
-        client.start()
-        defer { client.stop() }
-
-        wait(for: [connected], timeout: 3)
-        for text in samples {
-            XCTAssertTrue(server.send(text))
-        }
-        wait(for: [received], timeout: 3)
-        XCTAssertEqual(got, samples)
-    }
-
-    func testVMBridgeSendWhenDisconnectedReturnsFalse() {
-        let server = VMBridgeServer(host: "127.0.0.1", port: 0, retryInterval: 0.1)
-        server.start()
-        defer { server.stop() }
-        XCTAssertFalse(server.isConnected)
-        XCTAssertFalse(server.send("hello"))
-    }
-
-    func testVMBridgeIgnoresClientInboundData() {
-        let connected = expectation(description: "raw client connected")
-        let server = VMBridgeServer(host: "127.0.0.1", port: 0, retryInterval: 0.1) { isConnected in
-            if isConnected { connected.fulfill() }
-        }
-        server.start()
-        defer { server.stop() }
-
-        let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
-        XCTAssertGreaterThanOrEqual(fd, 0)
-        defer { Darwin.close(fd) }
-        var addr = sockaddr_in()
-        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
-        addr.sin_family = sa_family_t(AF_INET)
-        addr.sin_port = server.boundPort.bigEndian
-        inet_pton(AF_INET, "127.0.0.1", &addr.sin_addr)
-        let rc = withUnsafePointer(to: &addr) {
-            $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-                Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
-            }
-        }
-        XCTAssertEqual(rc, 0)
-        wait(for: [connected], timeout: 3)
-
-        let junk = Array("unsolicited inbound payload\n".utf8)
-        _ = junk.withUnsafeBytes { Darwin.send(fd, $0.baseAddress, $0.count, 0) }
-        Thread.sleep(forTimeInterval: 0.1)
-        XCTAssertTrue(server.isConnected)
-        XCTAssertTrue(server.send("after-junk"))
-
-        var buf = [UInt8](repeating: 0, count: 256)
-        let n = Darwin.read(fd, &buf, buf.count)
-        XCTAssertGreaterThan(n, 0)
-        let reply = String(decoding: buf[0..<n], as: UTF8.self)
-        XCTAssertTrue(reply.contains("after-junk"))
-    }
-
-    func testVMBridgeClientReconnectsAndHandlesOversizedLine() {
-        let firstConnect = expectation(description: "first connect")
-        let reconnect = expectation(description: "reconnected after oversized line")
-        let gotAfter = expectation(description: "received valid message after reconnect")
-        var connectCount = 0
-        let lock = NSLock()
-        var receivedTexts: [String] = []
-
-        let server = VMBridgeServer(host: "127.0.0.1", port: 0, retryInterval: 0.1) { isConnected in
-            guard isConnected else { return }
-            lock.lock()
-            connectCount += 1
-            let count = connectCount
-            lock.unlock()
-            if count == 1 { firstConnect.fulfill() }
-            else if count == 2 { reconnect.fulfill() }
-        }
-        server.start()
-        defer { server.stop() }
-
-        let client = VMBridgeClient(host: "127.0.0.1", port: server.boundPort, reconnectInterval: 0.1) { text in
-            lock.lock()
-            receivedTexts.append(text)
-            lock.unlock()
-            if text == "recovered" { gotAfter.fulfill() }
-        }
-        client.start()
-        defer { client.stop() }
-
-        wait(for: [firstConnect], timeout: 3)
-
-        // Send a line strictly larger than VMBridge.maxLineBytes without a newline until the end.
-        var huge = Data(repeating: UInt8(ascii: "x"), count: VMBridge.maxLineBytes + 128)
-        huge.append(0x0A)
-        XCTAssertTrue(server.sendRaw(huge))
-
-        wait(for: [reconnect], timeout: 5)
-        XCTAssertTrue(server.send("recovered"))
-        wait(for: [gotAfter], timeout: 3)
-        XCTAssertEqual(receivedTexts, ["recovered"])
-    }
-
     func testHotkeyStateMachinePTTHoldAndQuickTapCancel() {
         var sm = HotkeyStateMachine()
-        XCTAssertEqual(sm.rightCommandDown(at: 1.0), .startRecording(handsFree: false))
+        XCTAssertEqual(sm.maxTapDuration, 0.30)
+        XCTAssertEqual(sm.rightCommandDown(at: 1.0), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
         XCTAssertFalse(sm.isHandsFree)
-        XCTAssertEqual(sm.rightCommandUp(at: 1.5), .stopRecording)
+        XCTAssertEqual(sm.rightCommandUp(at: 1.5), HotkeyDecision(action: .stopRecording, consumeEvent: false))
 
-        XCTAssertEqual(sm.rightCommandDown(at: 2.0), .startRecording(handsFree: false))
-        XCTAssertEqual(sm.rightCommandUp(at: 2.1), .cancelQuickTap)
+        XCTAssertEqual(sm.rightCommandDown(at: 2.0), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
+        XCTAssertEqual(sm.rightCommandUp(at: 2.1), HotkeyDecision(action: .cancelQuickTap, consumeEvent: false))
         XCTAssertFalse(sm.isHandsFree)
     }
 
     func testHotkeyStateMachineDoubleTapHandsFreeAndSoloStop() {
         var sm = HotkeyStateMachine()
         // Tap 1
-        XCTAssertEqual(sm.rightCommandDown(at: 10.00), .startRecording(handsFree: false))
-        XCTAssertEqual(sm.rightCommandUp(at: 10.10), .cancelQuickTap)
+        XCTAssertEqual(sm.rightCommandDown(at: 10.00), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
+        XCTAssertEqual(sm.rightCommandUp(at: 10.10), HotkeyDecision(action: .cancelQuickTap, consumeEvent: false))
         // Tap 2 within 0.40s window enters hands-free
-        XCTAssertEqual(sm.rightCommandDown(at: 10.25), .startRecording(handsFree: true))
+        XCTAssertEqual(sm.rightCommandDown(at: 10.25), HotkeyDecision(action: .startRecording(handsFree: true), consumeEvent: true))
         XCTAssertTrue(sm.isHandsFree)
-        XCTAssertEqual(sm.rightCommandUp(at: 10.35), .none)
+        XCTAssertEqual(sm.rightCommandUp(at: 10.35), HotkeyDecision(action: .none, consumeEvent: true))
         XCTAssertTrue(sm.isHandsFree)
 
         // Solo tap stops hands-free
-        XCTAssertEqual(sm.rightCommandDown(at: 20.00), .none)
+        XCTAssertEqual(sm.rightCommandDown(at: 20.00), HotkeyDecision(action: .none, consumeEvent: true))
         XCTAssertTrue(sm.isHandsFree)
-        XCTAssertEqual(sm.rightCommandUp(at: 20.12), .stopRecording)
+        XCTAssertEqual(sm.rightCommandUp(at: 20.12), HotkeyDecision(action: .stopRecording, consumeEvent: true))
         XCTAssertFalse(sm.isHandsFree)
     }
 
     func testHotkeyStateMachineIgnoresTypingAndChordsInHandsFree() {
         var sm = HotkeyStateMachine()
-        XCTAssertEqual(sm.rightCommandDown(at: 1.00), .startRecording(handsFree: false))
-        XCTAssertEqual(sm.rightCommandUp(at: 1.10), .cancelQuickTap)
-        XCTAssertEqual(sm.rightCommandDown(at: 1.25), .startRecording(handsFree: true))
-        XCTAssertEqual(sm.rightCommandUp(at: 1.35), .none)
+        XCTAssertEqual(sm.rightCommandDown(at: 1.00), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
+        XCTAssertEqual(sm.rightCommandUp(at: 1.10), HotkeyDecision(action: .cancelQuickTap, consumeEvent: false))
+        XCTAssertEqual(sm.rightCommandDown(at: 1.25), HotkeyDecision(action: .startRecording(handsFree: true), consumeEvent: true))
+        XCTAssertEqual(sm.rightCommandUp(at: 1.35), HotkeyDecision(action: .none, consumeEvent: true))
 
         // Normal typing & other modifiers do not stop hands-free
-        XCTAssertEqual(sm.otherKeyOrModifierPressed(at: 1.50), .none)
+        XCTAssertEqual(sm.otherKeyOrModifierPressed(at: 1.50), HotkeyDecision(action: .none, consumeEvent: false))
         XCTAssertTrue(sm.isHandsFree)
 
         // Right-Cmd + C chord does not stop hands-free
-        XCTAssertEqual(sm.rightCommandDown(at: 2.00), .none)
-        XCTAssertEqual(sm.otherKeyOrModifierPressed(at: 2.05), .none)
-        XCTAssertEqual(sm.rightCommandUp(at: 2.15), .none)
+        XCTAssertEqual(sm.rightCommandDown(at: 2.00), HotkeyDecision(action: .none, consumeEvent: true))
+        XCTAssertEqual(sm.otherKeyOrModifierPressed(at: 2.05), HotkeyDecision(action: .none, consumeEvent: false))
+        XCTAssertEqual(sm.rightCommandUp(at: 2.15), HotkeyDecision(action: .none, consumeEvent: false))
         XCTAssertTrue(sm.isHandsFree)
 
         // Reset clears hands-free cleanly
@@ -213,38 +87,46 @@ final class DictationCoreTests: XCTestCase {
         XCTAssertFalse(sm.isHandsFree)
     }
 
+    func testHotkeyStateMachineSuppressesSlightlySlowSecondTapWithoutEnteringHandsFree() {
+        var sm = HotkeyStateMachine()
+        XCTAssertEqual(sm.rightCommandDown(at: 1.00), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
+        XCTAssertEqual(sm.rightCommandUp(at: 1.10), HotkeyDecision(action: .cancelQuickTap, consumeEvent: false))
+        XCTAssertEqual(sm.rightCommandDown(at: 1.65), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: true))
+        XCTAssertFalse(sm.isHandsFree)
+        XCTAssertEqual(sm.rightCommandUp(at: 1.75), HotkeyDecision(action: .cancelQuickTap, consumeEvent: true))
+        XCTAssertFalse(sm.isHandsFree)
+    }
+
     func testHotkeyStateMachineSlowTapsAndKeyBetweenTapsDoNotTriggerHandsFree() {
         var sm = HotkeyStateMachine()
-        // Slow second tap (> 0.40s) stays normal PTT
-        XCTAssertEqual(sm.rightCommandDown(at: 1.00), .startRecording(handsFree: false))
-        XCTAssertEqual(sm.rightCommandUp(at: 1.10), .cancelQuickTap)
-        XCTAssertEqual(sm.rightCommandDown(at: 1.60), .startRecording(handsFree: false))
-        XCTAssertFalse(sm.isHandsFree)
-        XCTAssertEqual(sm.rightCommandUp(at: 2.10), .stopRecording)
+        XCTAssertEqual(sm.rightCommandDown(at: 1.00), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
+        XCTAssertEqual(sm.rightCommandUp(at: 1.10), HotkeyDecision(action: .cancelQuickTap, consumeEvent: false))
+        XCTAssertEqual(sm.rightCommandDown(at: 1.95), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
+        XCTAssertEqual(sm.rightCommandUp(at: 2.45), HotkeyDecision(action: .stopRecording, consumeEvent: false))
 
         // Key press between quick taps resets double-tap window
-        XCTAssertEqual(sm.rightCommandDown(at: 3.00), .startRecording(handsFree: false))
-        XCTAssertEqual(sm.rightCommandUp(at: 3.10), .cancelQuickTap)
-        XCTAssertEqual(sm.otherKeyOrModifierPressed(at: 3.15), .none)
-        XCTAssertEqual(sm.rightCommandDown(at: 3.20), .startRecording(handsFree: false))
+        XCTAssertEqual(sm.rightCommandDown(at: 3.00), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
+        XCTAssertEqual(sm.rightCommandUp(at: 3.10), HotkeyDecision(action: .cancelQuickTap, consumeEvent: false))
+        XCTAssertEqual(sm.otherKeyOrModifierPressed(at: 3.15), HotkeyDecision(action: .none, consumeEvent: false))
+        XCTAssertEqual(sm.rightCommandDown(at: 3.20), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
         XCTAssertFalse(sm.isHandsFree)
-        XCTAssertEqual(sm.rightCommandUp(at: 3.25), .cancelQuickTap)
+        XCTAssertEqual(sm.rightCommandUp(at: 3.25), HotkeyDecision(action: .cancelQuickTap, consumeEvent: false))
 
         // Short Right-Cmd + key chord (< maxTapDuration) cancels quick tap and ignores release
-        XCTAssertEqual(sm.rightCommandDown(at: 5.00), .startRecording(handsFree: false))
-        XCTAssertEqual(sm.otherKeyOrModifierPressed(at: 5.08), .cancelQuickTap)
-        XCTAssertEqual(sm.rightCommandUp(at: 5.15), .none)
+        XCTAssertEqual(sm.rightCommandDown(at: 5.00), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
+        XCTAssertEqual(sm.otherKeyOrModifierPressed(at: 5.08), HotkeyDecision(action: .cancelQuickTap, consumeEvent: false))
+        XCTAssertEqual(sm.rightCommandUp(at: 5.15), HotkeyDecision(action: .none, consumeEvent: false))
         XCTAssertFalse(sm.isHandsFree)
 
         // Long PTT hold (>= maxTapDuration) + accidental key press finishes recording instead of cancelling
-        XCTAssertEqual(sm.rightCommandDown(at: 10.00), .startRecording(handsFree: false))
-        XCTAssertEqual(sm.otherKeyOrModifierPressed(at: 11.50), .stopRecording)
-        XCTAssertEqual(sm.rightCommandUp(at: 11.60), .none)
+        XCTAssertEqual(sm.rightCommandDown(at: 10.00), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
+        XCTAssertEqual(sm.otherKeyOrModifierPressed(at: 11.50), HotkeyDecision(action: .stopRecording, consumeEvent: false))
+        XCTAssertEqual(sm.rightCommandUp(at: 11.60), HotkeyDecision(action: .none, consumeEvent: false))
         XCTAssertFalse(sm.isHandsFree)
         // Does not falsely trigger hands-free on next tap
-        XCTAssertEqual(sm.rightCommandDown(at: 11.70), .startRecording(handsFree: false))
+        XCTAssertEqual(sm.rightCommandDown(at: 11.70), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
         XCTAssertFalse(sm.isHandsFree)
-        XCTAssertEqual(sm.rightCommandUp(at: 12.20), .stopRecording)
+        XCTAssertEqual(sm.rightCommandUp(at: 12.20), HotkeyDecision(action: .stopRecording, consumeEvent: false))
     }
 
     func testUnicodeTyperSyntheticEventTagIsNonZero() {
