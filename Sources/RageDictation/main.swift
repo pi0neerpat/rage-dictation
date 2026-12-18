@@ -127,6 +127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let captureLock = NSLock()
     private var segmenter: Segmenter?
     private var panel: NSPanel?
+    private var pendingPanelWorkItem: DispatchWorkItem?
     private var releasedAt: Date?
     private var isRecording = false
     private var isHandsFree = false
@@ -181,6 +182,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        cancelPendingPanel()
         downloader.cancel()
         stopHotkeyMonitoring()
         DispatchQueue.global(qos: .userInitiated).async {
@@ -191,6 +193,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        cancelPendingPanel()
         downloader.cancel()
         stopHotkeyMonitoring()
     }
@@ -557,8 +560,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func cancelPendingPanel() {
+        pendingPanelWorkItem?.cancel()
+        pendingPanelWorkItem = nil
+    }
+
     private func beginRecording(handsFree: Bool = false) {
         guard !isRecording else { return }
+        cancelPendingPanel()
         activeTakeID &+= 1
         let takeID = activeTakeID
         isRecording = true
@@ -572,7 +581,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         captureLock.unlock()
         lastErrorMessage = nil
         refreshMenu()
-        showPanel("Listening", handsFree: handsFree)
+        if handsFree {
+            showPanel("Listening", handsFree: true)
+        } else {
+            let workItem = DispatchWorkItem { [weak self] in
+                guard let self, self.isRecording, self.activeTakeID == takeID, !self.isHandsFree else { return }
+                self.pendingPanelWorkItem = nil
+                self.showPanel("Listening", handsFree: false)
+            }
+            pendingPanelWorkItem = workItem
+            DispatchQueue.main.asyncAfter(deadline: .now() + hotkeyState.maxTapDuration, execute: workItem)
+        }
         do {
             var format = AudioStreamBasicDescription(mSampleRate: defaultInputSampleRate(),
                 mFormatID: kAudioFormatLinearPCM,
@@ -647,6 +666,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func cancelQuickTap() {
         guard isRecording else { return }
+        cancelPendingPanel()
         activeTakeID &+= 1
         isRecording = false
         isHandsFree = false
@@ -681,6 +701,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func endRecording() {
         guard isRecording else { return }
+        cancelPendingPanel()
         let takeID = activeTakeID
         isRecording = false
         isHandsFree = false
@@ -830,6 +851,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func showError(_ title: String, detail: String) {
+        cancelPendingPanel()
         panel?.orderOut(nil)
         lastErrorMessage = "\(title): \(detail)"
         logMessage("\(title): \(detail)")

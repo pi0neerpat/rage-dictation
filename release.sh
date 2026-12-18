@@ -112,7 +112,13 @@ mkdir "$work_dir/dmg"
 ditto "$APP_DIR" "$work_dir/dmg/Rage Dictation.app"
 ln -s /Applications "$work_dir/dmg/Applications"
 rm -f "$DMG_PATH.sha256"
-hdiutil create -volname 'Rage Dictation' -srcfolder "$work_dir/dmg" -ov -format UDZO "$DMG_PATH"
+for attempt in 1 2 3; do
+    if hdiutil create -volname 'Rage Dictation' -srcfolder "$work_dir/dmg" -ov -format UDZO "$DMG_PATH"; then
+        break
+    fi
+    [[ $attempt -lt 3 ]] || die "hdiutil create failed after 3 attempts"
+    sleep 2
+done
 
 if $signed; then
     codesign --force --sign "$APPLE_IDENTITY" --timestamp "$DMG_PATH"

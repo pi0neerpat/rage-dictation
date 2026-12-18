@@ -37,6 +37,7 @@ final class DictationCoreTests: XCTestCase {
 
     func testHotkeyStateMachinePTTHoldAndQuickTapCancel() {
         var sm = HotkeyStateMachine()
+        XCTAssertEqual(sm.maxTapDuration, 0.30)
         XCTAssertEqual(sm.rightCommandDown(at: 1.0), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
         XCTAssertFalse(sm.isHandsFree)
         XCTAssertEqual(sm.rightCommandUp(at: 1.5), HotkeyDecision(action: .stopRecording, consumeEvent: false))

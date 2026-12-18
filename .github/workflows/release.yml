@@ -102,15 +102,14 @@ jobs:
           SHA="$DMG.sha256"
 
           draft_status() {
-            local result
-            if result=$(gh release view "$1" --json isDraft --jq .isDraft 2>&1); then
-              printf '%s\n' "$result"
-            elif [[ "$result" == *"release not found"* || "$result" == *"Not Found"* ]]; then
-              printf '%s\n' missing
-            else
-              printf '%s\n' "$result" >&2
-              return 1
-            fi
+            gh release list --repo "$GITHUB_REPOSITORY" --limit 100 --json tagName,isDraft |
+              jq -r --arg tag "$1" '
+                [.[] | select(.tagName == $tag)]
+                | if length == 0 then "missing"
+                  elif any(.isDraft == false) then "false"
+                  else "true"
+                  end
+              '
           }
 
           status=$(draft_status "$TAG")
