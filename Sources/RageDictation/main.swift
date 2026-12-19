@@ -20,7 +20,7 @@ struct RageDictation {
         signal(SIGPIPE, SIG_IGN)
         if CommandLine.arguments.contains("--transcribe") {
             guard CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--transcribe" else {
-                fputs("Usage: RageDictation --transcribe audio.wav [--stream] [--backend local|remote] [--model name]\n", stderr)
+                fputs("Usage: RageDictation --transcribe audio.wav [--stream] [--model name]\n", stderr)
                 exit(2)
             }
             let status = transcribeFile(URL(fileURLWithPath: CommandLine.arguments[2]),
@@ -37,7 +37,6 @@ struct RageDictation {
 
     private static func transcribeFile(_ url: URL, stream: Bool) -> Int32 {
         do {
-            let backend = Backend(rawValue: value("--backend") ?? "local") ?? .local
             let model = value("--model") ?? ModelCatalog.defaultModelName
             let source = try AVAudioFile(forReading: url)
             let format = source.processingFormat
@@ -76,12 +75,12 @@ struct RageDictation {
                 segmenter.flush(frame: samples.count, now: Double(samples.count) / format.sampleRate)
                 let text = try segmentRanges.map { start, end in
                     try Transcriber.transcribe(samples: Array(samples[start..<end]), sampleRate: Int(format.sampleRate),
-                                               backend: backend, model: model, stateDirectory: stateDirectory).text
+                                               model: model, stateDirectory: stateDirectory).text
                 }.filter { !$0.isEmpty }.joined(separator: " ")
                 print(text)
             } else {
                 print(try Transcriber.transcribe(samples: samples, sampleRate: Int(format.sampleRate),
-                                                backend: backend, model: model, stateDirectory: stateDirectory).text)
+                                                model: model, stateDirectory: stateDirectory).text)
             }
             return 0
         } catch {
@@ -127,13 +126,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let captureLock = NSLock()
     private var segmenter: Segmenter?
     private var panel: NSPanel?
-    private var pendingPanelWorkItem: DispatchWorkItem?
     private var releasedAt: Date?
     private var isRecording = false
     private var isHandsFree = false
     private var activeTakeID: UInt64 = 0
     private var hotkeyState = HotkeyStateMachine()
-    private var takeBackend: Backend = .local
     private var takeModel = ModelCatalog.defaultModelName
     private var takeStreaming = true
     private let downloader = ModelDownloader()
@@ -144,22 +141,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var isShowingError = false
 
     private var modelsDirectory: URL { stateDirectory.appendingPathComponent("models", isDirectory: true) }
-    private var backend: Backend { Backend(rawValue: defaults.string(forKey: "backend") ?? "local") ?? .local }
-    private var remoteModels: [String] {
-        ["ggml-large-v3-turbo-q5_0", "ggml-small.en", "ggml-base.en", "ggml-tiny.en"]
-    }
     private var localModel: String {
         let name = ModelCatalog.resolveInitialLocalModel(savedName: defaults.string(forKey: "model.local"), modelsDir: modelsDirectory)
         return name.hasSuffix(".bin") ? String(name.dropLast(4)) : name
     }
-    private var model: String {
-        if backend == .remote {
-            let available = remoteModels
-            if let selection = defaults.string(forKey: "model.remote"), available.contains(selection) { return selection }
-            return available.first ?? ModelCatalog.defaultModelName
-        }
-        return localModel
-    }
+    private var model: String { localModel }
     private var streaming: Bool { defaults.object(forKey: "streaming") as? Bool ?? true }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -177,12 +163,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         item.menu = statusMenu
         if !CommandLine.arguments.contains("--no-hotkey") {
             installHotkey()
-            requestPermissions()
+        }
+        if !defaults.bool(forKey: "hasCompletedOnboarding") {
+            showOnboarding()
         }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        cancelPendingPanel()
         downloader.cancel()
         stopHotkeyMonitoring()
         DispatchQueue.global(qos: .userInitiated).async {
@@ -193,7 +180,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        cancelPendingPanel()
         downloader.cancel()
         stopHotkeyMonitoring()
     }
@@ -226,71 +212,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let stream = NSMenuItem(title: "Streaming", action: #selector(toggleStreaming), keyEquivalent: "")
         stream.state = streaming ? .on : .off
         menu.addItem(stream)
-        menu.addItem(NSMenuItem(title: "Backend", action: nil, keyEquivalent: ""))
-        let backends: [Backend] = FileManager.default.fileExists(atPath: "/Volumes/My Shared Files/VMShare/.host-media/client.json")
-            ? [.local, .remote] : [.local]
-        for choice in backends {
-            let option = NSMenuItem(title: choice == .local ? "Local Whisper" : "Remote Whisper", action: #selector(selectBackend(_:)), keyEquivalent: "")
-            option.representedObject = choice.rawValue
-            option.state = backend == choice ? .on : .off
-            menu.addItem(option)
-        }
         menu.addItem(NSMenuItem(title: "Model", action: nil, keyEquivalent: ""))
         let selectedModel = model
-        if backend == .remote {
-            for name in remoteModels {
-                let option = NSMenuItem(title: name, action: #selector(selectModel(_:)), keyEquivalent: "")
-                option.representedObject = name
-                option.state = selectedModel == name ? .on : .off
-                menu.addItem(option)
+        let activeDownload = downloader.activeModelName
+        let activeProgress = downloader.activeProgress
+        for entry in ModelCatalog.availableLocalModels(modelsDir: modelsDirectory) {
+            let installed = ModelCatalog.isInstalled(name: entry.name, modelsDir: modelsDirectory)
+            let title: String
+            let enabled: Bool
+            if activeDownload == entry.name {
+                title = "\(entry.displayName) — Downloading \(Int((activeProgress * 100).rounded()))%"
+                enabled = false
+            } else if installed {
+                title = entry.sizeLabel == "Local" ? entry.displayName : "\(entry.displayName) (\(entry.sizeLabel))"
+                enabled = true
+            } else {
+                title = "\(entry.displayName) — Download (\(entry.sizeLabel))"
+                enabled = activeDownload == nil
             }
-        } else {
-            let activeDownload = downloader.activeModelName
-            let activeProgress = downloader.activeProgress
-            for entry in ModelCatalog.availableLocalModels(modelsDir: modelsDirectory) {
-                let installed = ModelCatalog.isInstalled(name: entry.name, modelsDir: modelsDirectory)
-                let title: String
-                let enabled: Bool
-                if activeDownload == entry.name {
-                    title = "\(entry.displayName) — Downloading \(Int((activeProgress * 100).rounded()))%"
-                    enabled = false
-                } else if installed {
-                    title = entry.sizeLabel == "Local" ? entry.displayName : "\(entry.displayName) (\(entry.sizeLabel))"
-                    enabled = true
-                } else {
-                    title = "\(entry.displayName) — Download (\(entry.sizeLabel))"
-                    enabled = activeDownload == nil
-                }
-                let option = NSMenuItem(title: title, action: #selector(selectModel(_:)), keyEquivalent: "")
-                option.representedObject = entry.name
-                option.state = (installed && selectedModel == entry.name) ? .on : .off
-                option.isEnabled = enabled
-                menu.addItem(option)
-                modelMenuItems[entry.name] = option
-            }
-            if let downloadError {
-                let errItem = NSMenuItem(title: downloadError, action: nil, keyEquivalent: "")
-                errItem.isEnabled = false
-                menu.addItem(errItem)
-            }
+            let option = NSMenuItem(title: title, action: #selector(selectModel(_:)), keyEquivalent: "")
+            option.representedObject = entry.name
+            option.state = (installed && selectedModel == entry.name) ? .on : .off
+            option.isEnabled = enabled
+            menu.addItem(option)
+            modelMenuItems[entry.name] = option
+        }
+        if let downloadError {
+            let errItem = NSMenuItem(title: downloadError, action: nil, keyEquivalent: "")
+            errItem.isEnabled = false
+            menu.addItem(errItem)
         }
         menu.addItem(NSMenuItem(title: "Last: \(defaults.string(forKey: "last") ?? "—")", action: nil, keyEquivalent: ""))
         let login = NSMenuItem(title: "Open at Login", action: #selector(toggleLogin), keyEquivalent: "")
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(login)
         menu.addItem(.separator())
-        menu.addItem(NSMenuItem(title: "Manage Models…", action: #selector(openModels), keyEquivalent: ""))
-        menu.addItem(NSMenuItem(title: "About Rage Dictation…", action: #selector(openAbout), keyEquivalent: ""))
+        menu.addItem(NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ","))
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Quit Rage Dictation", action: #selector(quit), keyEquivalent: "q"))
         menu.items.forEach { $0.target = self }
         updateStatusButton()
     }
 
-    @objc private func openAccessibilitySettings() {
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-            NSWorkspace.shared.open(url)
-        }
+    @MainActor @objc private func openAccessibilitySettings() {
+        showSettings(.setup, setupStep: 2)
     }
 
     private func updateStatusButton() {
@@ -304,24 +269,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         endRecording()
     }
     @objc private func toggleStreaming() { defaults.set(!streaming, forKey: "streaming"); refreshMenu() }
-    @objc private func selectBackend(_ sender: NSMenuItem) { defaults.set(sender.representedObject as? String, forKey: "backend"); refreshMenu() }
 
-    @MainActor @objc private func openModels() { showSettings(.models) }
-    @MainActor @objc private func openAbout() { showSettings(.about) }
+    @MainActor @objc private func openSettings() {
+        let tab: SettingsTab = defaults.bool(forKey: "hasCompletedOnboarding") ? .models : .setup
+        showSettings(tab)
+    }
 
     @MainActor
-    private func showSettings(_ tab: SettingsTab) {
-        if settingsWindowController == nil {
-            settingsWindowController = SettingsWindowController(
-                modelsDir: modelsDirectory,
-                select: { [weak self] in self?.selectLocalModel($0) },
-                download: { [weak self] in self?.startModelDownload($0) },
-                cancel: { [weak self] in self?.cancelModelDownload() },
-                delete: { [weak self] in self?.deleteLocalModel($0) }
-            )
-        }
+    private func ensureSettingsController() -> SettingsWindowController {
+        if let existing = settingsWindowController { return existing }
+        let controller = SettingsWindowController(
+            stateDirectory: stateDirectory,
+            modelsDir: modelsDirectory,
+            defaults: defaults,
+            select: { [weak self] in self?.selectLocalModel($0) },
+            download: { [weak self] in self?.startModelDownload($0) },
+            cancel: { [weak self] in self?.cancelModelDownload() },
+            delete: { [weak self] in self?.deleteLocalModel($0) },
+            onPermissionsUpdated: { [weak self] in self?.upgradeHotkeyIfPossible() }
+        )
+        settingsWindowController = controller
+        return controller
+    }
+
+    @MainActor
+    private func showSettings(_ tab: SettingsTab, setupStep: Int? = nil) {
+        let controller = ensureSettingsController()
         refreshSettings()
-        settingsWindowController?.show(tab)
+        controller.show(tab: tab, setupStep: setupStep)
+    }
+
+    @MainActor
+    private func showOnboarding() {
+        let controller = ensureSettingsController()
+        refreshSettings()
+        controller.showOnboardingSheet()
     }
 
     @MainActor
@@ -342,11 +324,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @MainActor @objc private func selectModel(_ sender: NSMenuItem) {
         guard let name = sender.representedObject as? String else { return }
-        if backend == .remote {
-            defaults.set(name, forKey: "model.remote")
-            refreshMenu()
-            return
-        }
         if ModelCatalog.isInstalled(name: name, modelsDir: modelsDirectory) {
             selectLocalModel(name)
         } else if let entry = ModelCatalog.builtIn.first(where: { $0.name == name }) {
@@ -435,12 +412,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func installHotkey() {
         guard !installEventTap() else { return }
         installFallbackHotkeyMonitor()
-        hotkeyUpgradeTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
-            guard let self, AXIsProcessTrusted(), self.installEventTap() else { return }
-            timer.invalidate()
-            self.hotkeyUpgradeTimer = nil
-            if let hotkey = self.hotkey { NSEvent.removeMonitor(hotkey); self.hotkey = nil }
+        hotkeyUpgradeTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
+            self?.upgradeHotkeyIfPossible()
         }
+    }
+
+    private func upgradeHotkeyIfPossible() {
+        guard eventTap == nil, AXIsProcessTrusted(), installEventTap() else { return }
+        hotkeyUpgradeTimer?.invalidate()
+        hotkeyUpgradeTimer = nil
+        if let hotkey { NSEvent.removeMonitor(hotkey); self.hotkey = nil }
+        refreshMenu()
     }
 
     private func installEventTap() -> Bool {
@@ -544,35 +526,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func requestPermissions() {
-        AVCaptureDevice.requestAccess(for: .audio) { granted in
-            if !granted { DispatchQueue.main.async { self.showError("Microphone access required", detail: "Enable Rage Dictation in System Settings → Privacy & Security → Microphone.") } }
-        }
-        if !AXIsProcessTrusted() {
-            let alert = NSAlert()
-            alert.messageText = "Accessibility access required"
-            alert.informativeText = "Enable Rage Dictation in System Settings → Privacy & Security → Accessibility to type transcripts at the cursor."
-            alert.addButton(withTitle: "Open System Settings")
-            alert.addButton(withTitle: "Later")
-            if alert.runModal() == .alertFirstButtonReturn {
-                NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility")!)
-            }
-        }
-    }
-
-    private func cancelPendingPanel() {
-        pendingPanelWorkItem?.cancel()
-        pendingPanelWorkItem = nil
-    }
-
     private func beginRecording(handsFree: Bool = false) {
         guard !isRecording else { return }
-        cancelPendingPanel()
         activeTakeID &+= 1
         let takeID = activeTakeID
         isRecording = true
         isHandsFree = handsFree
-        takeBackend = backend
         takeModel = model
         takeStreaming = handsFree ? true : streaming
         captureLock.lock()
@@ -581,17 +540,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         captureLock.unlock()
         lastErrorMessage = nil
         refreshMenu()
-        if handsFree {
-            showPanel("Listening", handsFree: true)
-        } else {
-            let workItem = DispatchWorkItem { [weak self] in
-                guard let self, self.isRecording, self.activeTakeID == takeID, !self.isHandsFree else { return }
-                self.pendingPanelWorkItem = nil
-                self.showPanel("Listening", handsFree: false)
-            }
-            pendingPanelWorkItem = workItem
-            DispatchQueue.main.asyncAfter(deadline: .now() + hotkeyState.maxTapDuration, execute: workItem)
-        }
+        showPanel("Listening", handsFree: handsFree)
         do {
             var format = AudioStreamBasicDescription(mSampleRate: defaultInputSampleRate(),
                 mFormatID: kAudioFormatLinearPCM,
@@ -666,7 +615,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func cancelQuickTap() {
         guard isRecording else { return }
-        cancelPendingPanel()
         activeTakeID &+= 1
         isRecording = false
         isHandsFree = false
@@ -701,7 +649,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func endRecording() {
         guard isRecording else { return }
-        cancelPendingPanel()
         let takeID = activeTakeID
         isRecording = false
         isHandsFree = false
@@ -717,7 +664,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let audio = takeStreaming ? [] : samples
         let rate = captureSampleRate
         let streamingEnabled = takeStreaming
-        let backendForTake = takeBackend
         let modelForTake = takeModel
         segmenter = nil
         samples.removeAll(keepingCapacity: true)
@@ -740,7 +686,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
-                    let result = try Transcriber.transcribe(samples: audio, sampleRate: rate, backend: backendForTake, model: modelForTake, stateDirectory: stateDirectory)
+                    let result = try Transcriber.transcribe(samples: audio, sampleRate: rate, model: modelForTake, stateDirectory: stateDirectory)
                     DispatchQueue.main.async {
                         guard self.activeTakeID == takeID else { return }
                         self.defaults.set(String(format: "%.1f s", result.elapsed), forKey: "last")
@@ -751,7 +697,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         self.refreshMenu()
                     }
                 } catch {
-                    self.logMessage("transcribe failed backend=\(backendForTake.rawValue) model=\(modelForTake) error=\(error.localizedDescription)")
+                    self.logMessage("transcribe failed model=\(modelForTake) error=\(error.localizedDescription)")
                     DispatchQueue.main.async {
                         guard self.activeTakeID == takeID else { return }
                         self.showError("Transcription failed", detail: error.localizedDescription)
@@ -770,11 +716,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         samples.removeFirst(upper)
         sampleBaseFrame += upper
         let rate = captureSampleRate
-        let backendForTake = takeBackend
         let modelForTake = takeModel
         streamQueue.async {
             do {
-                let result = try Transcriber.transcribe(samples: audio, sampleRate: rate, backend: backendForTake, model: modelForTake, stateDirectory: stateDirectory)
+                let result = try Transcriber.transcribe(samples: audio, sampleRate: rate, model: modelForTake, stateDirectory: stateDirectory)
                 guard !result.text.isEmpty else { return }
                 DispatchQueue.main.async {
                     guard self.activeTakeID == takeID else { return }
@@ -783,7 +728,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.type(prefix + result.text)
                 }
             } catch {
-                self.logMessage("stream segment failed backend=\(backendForTake.rawValue) model=\(modelForTake) error=\(error.localizedDescription)")
+                self.logMessage("stream segment failed model=\(modelForTake) error=\(error.localizedDescription)")
                 DispatchQueue.main.async {
                     guard self.activeTakeID == takeID else { return }
                     self.showError("Transcription failed", detail: error.localizedDescription)
@@ -851,7 +796,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func showError(_ title: String, detail: String) {
-        cancelPendingPanel()
         panel?.orderOut(nil)
         lastErrorMessage = "\(title): \(detail)"
         logMessage("\(title): \(detail)")

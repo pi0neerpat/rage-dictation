@@ -17,9 +17,9 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.0.0</string>
+    <string>1.1.0</string>
     <key>CFBundleVersion</key>
-    <string>1</string>
+    <string>2</string>
     <key>LSMinimumSystemVersion</key>
     <string>13.0</string>
     <key>LSUIElement</key>
@@ -29,8 +29,6 @@
         <key>NSAllowsLocalNetworking</key>
         <true/>
     </dict>
-    <key>NSLocalNetworkUsageDescription</key>
-    <string>Rage Dictation connects to your host Whisper service when you select the Remote backend.</string>
     <key>NSMicrophoneUsageDescription</key>
     <string>Rage Dictation records your voice while you hold Right Command.</string>
 </dict>

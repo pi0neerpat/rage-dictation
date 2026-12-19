@@ -22,38 +22,50 @@ final class DictationCoreTests: XCTestCase {
     }
 
     func testTranscriptFilterDropsLowConfidenceThankYouHallucinations() {
-        let candidates = ["Thank you.", "Thank you!", "Thanks.", "Thank you very much."]
+        let candidates = [
+            "Thank you.", "Thank you!", "Thanks.", "Thank you very much.",
+            "Thanks so much.", "Thank you guys.", "Thanks a lot.",
+            "Thanks very much.", "Thank you for your time.", "Thank you, bye.",
+            "Thank you, thank you.",
+        ]
         for phrase in candidates {
             XCTAssertTrue(TranscriptFilter.isThankYouHallucinationCandidate(phrase), "Expected candidate: \(phrase)")
             XCTAssertEqual(
                 TranscriptFilter.clean(
-                    segments: [TranscriptSegment(text: phrase, noSpeechProb: 0.15, avgLogprob: -0.10)],
-                    audioRMSdBFS: -20.0
+                    segments: [TranscriptSegment(text: phrase, noSpeechProb: 0.05, avgLogprob: -0.18)],
+                    audioRMSdBFS: -18.0
                 ),
                 ""
             )
             XCTAssertEqual(
                 TranscriptFilter.clean(
-                    segments: [TranscriptSegment(text: phrase, noSpeechProb: 0.02, avgLogprob: -0.30)],
-                    audioRMSdBFS: -20.0
+                    segments: [TranscriptSegment(text: phrase, noSpeechProb: 0.02, avgLogprob: -0.20)],
+                    audioRMSdBFS: -18.0
                 ),
                 ""
             )
             XCTAssertEqual(
                 TranscriptFilter.clean(
-                    segments: [TranscriptSegment(text: phrase, noSpeechProb: 0.02, avgLogprob: -0.10)],
-                    audioRMSdBFS: -38.0
+                    segments: [TranscriptSegment(text: phrase, noSpeechProb: 0.01, avgLogprob: -0.08, minWordProb: 0.70)],
+                    audioRMSdBFS: -18.0
                 ),
                 ""
             )
-            XCTAssertEqual(TranscriptFilter.clean(phrase, audioRMSdBFS: -34.0), "")
+            XCTAssertEqual(
+                TranscriptFilter.clean(
+                    segments: [TranscriptSegment(text: phrase, noSpeechProb: 0.01, avgLogprob: -0.08)],
+                    audioRMSdBFS: -28.0
+                ),
+                ""
+            )
+            XCTAssertEqual(TranscriptFilter.clean(phrase, audioRMSdBFS: -25.0), "")
         }
     }
 
     func testTranscriptFilterKeepsHighConfidenceStandaloneThankYou() {
         XCTAssertEqual(
             TranscriptFilter.clean(
-                segments: [TranscriptSegment(text: "Thank you.", noSpeechProb: 0.02, avgLogprob: -0.10)],
+                segments: [TranscriptSegment(text: "Thank you.", noSpeechProb: 0.02, avgLogprob: -0.10, minWordProb: 0.90)],
                 audioRMSdBFS: -18.0
             ),
             "Thank you."
@@ -61,10 +73,41 @@ final class DictationCoreTests: XCTestCase {
         XCTAssertEqual(TranscriptFilter.clean("Thank you.", audioRMSdBFS: -20.0), "Thank you.")
     }
 
+    func testTranscriptFilterStripsTrailingThankYouSentencesOnlyAfterPunctuation() {
+        XCTAssertEqual(
+            TranscriptFilter.clean(
+                segments: [TranscriptSegment(text: "Fix the build. Thank you.", noSpeechProb: 0.03, avgLogprob: -0.10)],
+                audioRMSdBFS: -18.0
+            ),
+            "Fix the build."
+        )
+        XCTAssertEqual(
+            TranscriptFilter.clean(
+                segments: [TranscriptSegment(text: "Run tests! Thanks so much.", noSpeechProb: 0.01, avgLogprob: -0.10, trailingThankYouMinWordProb: 0.80)],
+                audioRMSdBFS: -18.0
+            ),
+            "Run tests!"
+        )
+        XCTAssertEqual(
+            TranscriptFilter.clean(
+                segments: [TranscriptSegment(text: "Fix the build. Thanks a lot.", noSpeechProb: 0.01, avgLogprob: -0.05, trailingThankYouMinWordProb: 0.95)],
+                audioRMSdBFS: -18.0
+            ),
+            "Fix the build. Thanks a lot."
+        )
+        // Plain-text fallback strips trailing thank-you when quiet or nil RMS
+        XCTAssertEqual(TranscriptFilter.clean("Fix the build. Thank you.", audioRMSdBFS: nil), "Fix the build.")
+        XCTAssertEqual(TranscriptFilter.clean("Run tests! Thanks.", audioRMSdBFS: -25.0), "Run tests!")
+        // Mid-sentence thank-you is never stripped
+        let midSentence = "Fix the build. Thank you for reviewing this."
+        XCTAssertFalse(TranscriptFilter.hasTrailingThankYouSentence(midSentence))
+        XCTAssertEqual(TranscriptFilter.clean(midSentence), midSentence)
+    }
+
     func testTranscriptFilterDropsTrailingLowConfidenceThankYou() {
         let segments = [
             TranscriptSegment(text: "Ship the release today.", noSpeechProb: 0.01, avgLogprob: -0.12),
-            TranscriptSegment(text: "Thank you.", noSpeechProb: 0.08, avgLogprob: -0.15),
+            TranscriptSegment(text: "Thank you.", noSpeechProb: 0.02, avgLogprob: -0.10),
         ]
         XCTAssertEqual(
             TranscriptFilter.clean(segments: segments, audioRMSdBFS: -18.0),
@@ -84,9 +127,9 @@ final class DictationCoreTests: XCTestCase {
             TranscriptFilter.clean(
                 segments: [
                     TranscriptSegment(text: "Ship the release today.", noSpeechProb: 0.01, avgLogprob: -0.12),
-                    TranscriptSegment(text: "Thank you.", noSpeechProb: 0.02, avgLogprob: -0.10),
+                    TranscriptSegment(text: "Thank you.", noSpeechProb: 0.01, avgLogprob: -0.05, minWordProb: 0.95, segmentRMSdBFS: -18.0),
                 ],
-                audioRMSdBFS: -18.0
+                audioRMSdBFS: -26.0
             ),
             "Ship the release today. Thank you."
         )
@@ -144,6 +187,55 @@ final class DictationCoreTests: XCTestCase {
         let plainJSON = #"{"text": "  Thank you.  "}"#
         XCTAssertEqual(Transcriber.parseServerResponse(Data(plainJSON.utf8), audioRMSdBFS: -38.0), "")
         XCTAssertEqual(Transcriber.parseServerResponse(Data(plainJSON.utf8), audioRMSdBFS: -20.0), "Thank you.")
+
+        // Per-segment RMS slicing drops quiet trailing thank-you even when overall audio is loud
+        let sampleRate = 1_000
+        let loudSpeech = (0..<sampleRate).map { Float(0.25 * sin(2.0 * .pi * 220.0 * Double($0) / Double(sampleRate))) }
+        let quietTail = [Float](repeating: 0.01, count: sampleRate) // -40 dBFS
+        let combined = loudSpeech + quietTail
+        XCTAssertGreaterThan(Transcriber.sliceRMSdBFS(samples: combined, sampleRate: sampleRate, startSeconds: 0.0, endSeconds: 1.0)!, -16.0)
+        XCTAssertLessThan(Transcriber.sliceRMSdBFS(samples: combined, sampleRate: sampleRate, startSeconds: 1.0, endSeconds: 2.0)!, -35.0)
+        XCTAssertNil(Transcriber.sliceRMSdBFS(samples: [], sampleRate: sampleRate, startSeconds: 0.0, endSeconds: 1.0))
+        XCTAssertNil(Transcriber.sliceRMSdBFS(samples: combined, sampleRate: sampleRate, startSeconds: 1.0, endSeconds: 1.0))
+
+        let slicedJSON = """
+        {
+          "segments": [
+            {"id": 0, "start": 0.0, "end": 1.0, "text": " Ship it.", "no_speech_prob": 0.005, "avg_logprob": -0.05},
+            {"id": 1, "start": 1.0, "end": 2.0, "text": " Thank you.", "no_speech_prob": 0.005, "avg_logprob": -0.04,
+             "words": [{"word": " Thank", "probability": 0.99}, {"word": " you.", "probability": 0.98}]}
+          ]
+        }
+        """
+        XCTAssertEqual(
+            Transcriber.parseServerResponse(Data(slicedJSON.utf8), samples: combined, sampleRate: sampleRate, audioRMSdBFS: -15.0),
+            "Ship it."
+        )
+
+        // Word-level probability strips inline trailing thank-you sentence
+        let wordProbJSON = """
+        {
+          "segments": [
+            {
+              "id": 0, "start": 0.0, "end": 1.0,
+              "text": " Fix the build. Thank you guys.",
+              "no_speech_prob": 0.005, "avg_logprob": -0.05,
+              "words": [
+                {"word": " Fix", "probability": 0.98},
+                {"word": " the", "probability": 0.99},
+                {"word": " build.", "probability": 0.97},
+                {"word": " Thank", "probability": 0.95},
+                {"word": " you", "probability": 0.96},
+                {"word": " guys.", "probability": 0.62}
+              ]
+            }
+          ]
+        }
+        """
+        XCTAssertEqual(
+            Transcriber.parseServerResponse(Data(wordProbJSON.utf8), samples: loudSpeech, sampleRate: sampleRate, audioRMSdBFS: -15.0),
+            "Fix the build."
+        )
     }
 
     func testTranscriberAudioStatsAndNearSilenceShortCircuit() throws {
@@ -167,7 +259,6 @@ final class DictationCoreTests: XCTestCase {
         let result = try Transcriber.transcribe(
             samples: silent,
             sampleRate: 16_000,
-            backend: .local,
             model: "nonexistent",
             stateDirectory: missingStateDir
         )

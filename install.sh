@@ -230,7 +230,7 @@ if [[ ! -f $new_preferences && ( -f $rage_preferences || -f $best_preferences ) 
   mkdir -p "$(dirname "$new_preferences")"
   preference_stage=$(mktemp "$(dirname "$new_preferences")/.rage-preferences.XXXXXX")
   plutil -create xml1 "$preference_stage"
-  for key in backend model.local model.remote streaming last; do
+  for key in model.local streaming last; do
     value=
     key_path=${key//./\\.}
     found=false
