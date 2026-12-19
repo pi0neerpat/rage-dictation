@@ -10,6 +10,13 @@ enum SettingsTab: Hashable {
     case about
 }
 
+private enum Layout {
+    static let settingsSize = NSSize(width: 600, height: 520)
+    static let onboardingSize = NSSize(width: 580, height: 480)
+    static let groupCornerRadius: CGFloat = 10
+    static let borderOpacity: Double = 0.65
+}
+
 @MainActor
 final class SettingsWindowController: NSWindowController, NSWindowDelegate, ObservableObject {
     @Published var activeModelName = ModelCatalog.defaultModelName
@@ -62,14 +69,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
         self.onPermissionsUpdated = onPermissionsUpdated
 
         let window = NSWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 520, height: 440),
+            contentRect: NSRect(origin: .zero, size: Layout.settingsSize),
             styleMask: [.titled, .closable],
             backing: .buffered,
             defer: false
         )
         window.title = "Rage Dictation"
-        window.minSize = NSSize(width: 520, height: 440)
-        window.maxSize = NSSize(width: 520, height: 440)
+        window.minSize = Layout.settingsSize
+        window.maxSize = Layout.settingsSize
         window.isReleasedWhenClosed = false
         window.collectionBehavior.insert(.moveToActiveSpace)
         super.init(window: window)
@@ -111,9 +118,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
             }
             existingOnboarding.close()
         }
-        if let setupStep {
+        if tab == .setup {
+            self.setupStep = setupStep ?? 1
+        } else if let setupStep {
             self.setupStep = setupStep
-            if setupStep == 3 { setupFocusToken &+= 1 }
         }
         selectedTab = tab
         if tab == .setup && self.setupStep == 3 {
@@ -131,14 +139,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
             window = existing
         } else {
             let created = NSWindow(
-                contentRect: NSRect(x: 0, y: 0, width: 520, height: 440),
+                contentRect: NSRect(origin: .zero, size: Layout.onboardingSize),
                 styleMask: [.titled, .closable],
                 backing: .buffered,
                 defer: false
             )
             created.title = "Welcome to Rage Dictation"
-            created.minSize = NSSize(width: 520, height: 440)
-            created.maxSize = NSSize(width: 520, height: 440)
+            created.minSize = Layout.onboardingSize
+            created.maxSize = Layout.onboardingSize
             created.isReleasedWhenClosed = false
             created.collectionBehavior.insert(.moveToActiveSpace)
             created.delegate = self
@@ -152,7 +160,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
                         self?.show(tab: .models)
                     }
                 )
-                .frame(width: 520, height: 440)
+                .frame(width: Layout.onboardingSize.width, height: Layout.onboardingSize.height)
             )
             created.center()
             onboardingWindow = created
@@ -204,13 +212,72 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
     }
 }
 
+private struct KeycapBadge: View {
+    let label: String
+
+    init(_ label: String) {
+        self.label = label
+    }
+
+    var body: some View {
+        Text(label)
+            .font(.system(size: 11.5, weight: .medium))
+            .foregroundColor(.primary)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(
+                RoundedRectangle(cornerRadius: 5)
+                    .fill(Color(nsColor: .controlBackgroundColor))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 5)
+                    .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
+            )
+    }
+}
+
+private struct InsetGroupContainer<Content: View>: View {
+    let content: Content
+
+    init(@ViewBuilder content: () -> Content) {
+        self.content = content()
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            content
+        }
+        .background(
+            RoundedRectangle(cornerRadius: Layout.groupCornerRadius)
+                .fill(Color(nsColor: .controlBackgroundColor))
+        )
+        .clipShape(RoundedRectangle(cornerRadius: Layout.groupCornerRadius))
+        .overlay(
+            RoundedRectangle(cornerRadius: Layout.groupCornerRadius)
+                .stroke(Color(nsColor: .separatorColor).opacity(Layout.borderOpacity), lineWidth: 1)
+        )
+    }
+}
+
 private struct SettingsContentView: View {
     @ObservedObject var controller: SettingsWindowController
     @State private var modelToDelete: WhisperModel?
     @State private var savedConfirmation = false
 
+    private var tabSelection: Binding<SettingsTab> {
+        Binding(
+            get: { controller.selectedTab },
+            set: { newTab in
+                if newTab == .setup && controller.selectedTab != .setup {
+                    controller.setupStep = 1
+                }
+                controller.selectedTab = newTab
+            }
+        )
+    }
+
     var body: some View {
-        TabView(selection: $controller.selectedTab) {
+        TabView(selection: tabSelection) {
             OnboardingFlowView(
                 controller: controller,
                 isStandalone: false,
@@ -235,7 +302,7 @@ private struct SettingsContentView: View {
                 .tabItem { Text("About") }
                 .tag(SettingsTab.about)
         }
-        .frame(width: 520, height: 440)
+        .frame(width: Layout.settingsSize.width, height: Layout.settingsSize.height)
         .alert("Delete downloaded model?", isPresented: Binding(
             get: { modelToDelete != nil },
             set: { if !$0 { modelToDelete = nil } }
@@ -252,29 +319,55 @@ private struct SettingsContentView: View {
 
     private var modelsTab: some View {
         let models = ModelCatalog.availableLocalModels(modelsDir: controller.modelsDir)
+        let displayPath = (controller.modelsDir.path as NSString).abbreviatingWithTildeInPath
+
         return VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text("Whisper Models")
+                    .font(.system(size: 18, weight: .semibold))
+                Text("Transcription runs locally on your Mac. Download or switch models anytime.")
+                    .font(.system(size: 12.5))
+                    .foregroundColor(.secondary)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 22)
+            .padding(.top, 16)
+            .padding(.bottom, 12)
+
             ScrollView {
-                LazyVStack(spacing: 0) {
-                    ForEach(models, id: \.name) { model in
-                        modelRow(model)
-                        if model.name != models.last?.name {
-                            Divider().padding(.leading, 16)
+                InsetGroupContainer {
+                    LazyVStack(spacing: 0) {
+                        ForEach(models, id: \.name) { model in
+                            modelRow(model)
+                            if model.name != models.last?.name {
+                                Divider().padding(.leading, 14)
+                            }
                         }
                     }
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 22)
+                .padding(.bottom, 12)
             }
+
             if let downloadError = controller.downloadError {
                 Text(downloadError)
                     .font(.caption)
-                    .foregroundStyle(.red)
+                    .foregroundColor(.red)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16)
-                    .padding(.top, 5)
+                    .padding(.horizontal, 22)
+                    .padding(.bottom, 8)
             }
-            Divider().padding(.top, 8)
+
+            Divider()
+
             VStack(alignment: .leading, spacing: 4) {
-                HStack {
+                HStack(spacing: 12) {
+                    Text(displayPath)
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Spacer(minLength: 8)
                     Button("Reveal in Finder") {
                         do {
                             try FileManager.default.createDirectory(at: controller.modelsDir, withIntermediateDirectories: true)
@@ -284,102 +377,192 @@ private struct SettingsContentView: View {
                             controller.finderError = error.localizedDescription
                         }
                     }
-                    Spacer()
+                    .controlSize(.small)
                 }
                 if let finderError = controller.finderError {
-                    Text(finderError).font(.caption).foregroundStyle(.red).lineLimit(1)
+                    Text(finderError)
+                        .font(.caption)
+                        .foregroundColor(.red)
+                        .lineLimit(1)
                 }
             }
-            .padding(.horizontal, 16).padding(.vertical, 10)
+            .padding(.horizontal, 22)
+            .padding(.vertical, 12)
         }
-        .padding(.top, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private func modelRow(_ model: WhisperModel) -> some View {
         let installed = ModelCatalog.isInstalled(name: model.name, modelsDir: controller.modelsDir)
         let activeDownload = controller.downloadingModelName == model.name
         let size = ModelCatalog.fileSizeBytes(forModelNamed: model.name, in: controller.modelsDir)
+
         return HStack(spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 6) {
-                    Text(model.displayName).font(.system(size: 13, weight: .medium))
+                    Text(model.displayName)
+                        .font(.system(size: 13, weight: .medium))
                     if installed && controller.activeModelName == model.name {
-                        Text("Active").font(.caption2).foregroundStyle(.secondary)
+                        Text("Active")
+                            .font(.system(size: 10.5, weight: .medium))
+                            .foregroundColor(.accentColor)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 1.5)
+                            .background(
+                                RoundedRectangle(cornerRadius: 4)
+                                    .fill(Color.accentColor.opacity(0.14))
+                            )
                     }
                 }
-                Text(model.summary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(model.summary)
+                    .font(.system(size: 11.5))
+                    .foregroundColor(.secondary)
+                    .lineLimit(2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Spacer(minLength: 4)
+            Spacer(minLength: 10)
             if activeDownload {
-                Text(model.sizeLabel).font(.caption).foregroundStyle(.secondary)
-                ProgressView(value: controller.downloadProgress).frame(width: 70)
-                Button("Cancel", action: controller.cancel)
+                HStack(spacing: 8) {
+                    ProgressView(value: controller.downloadProgress)
+                        .frame(width: 72)
+                    Text(model.sizeLabel)
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.secondary)
+                        .monospacedDigit()
+                    Button("Cancel", action: controller.cancel)
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                }
             } else if installed {
-                Text("Downloaded · " + (size.map(ModelCatalog.formattedByteCount) ?? model.sizeLabel))
-                    .font(.caption).foregroundStyle(.secondary)
-                if controller.activeModelName != model.name {
-                    Button("Select") { controller.select(model.name) }
-                        .buttonStyle(.bordered).controlSize(.small)
+                HStack(spacing: 8) {
+                    Text(size.map(ModelCatalog.formattedByteCount) ?? model.sizeLabel)
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.secondary)
+                        .monospacedDigit()
+                    if controller.activeModelName != model.name {
+                        Button("Select") { controller.select(model.name) }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                    }
+                    Button {
+                        modelToDelete = model
+                    } label: {
+                        Image(systemName: "trash")
+                            .font(.system(size: 12))
+                    }
+                    .buttonStyle(.borderless)
+                    .foregroundColor(.secondary)
+                    .help("Delete downloaded model")
+                    .accessibilityLabel("Delete \(model.displayName)")
                 }
-                Button {
-                    modelToDelete = model
-                } label: {
-                    Image(systemName: "trash")
-                }
-                .buttonStyle(.borderless).help("Delete downloaded model")
-                .accessibilityLabel("Delete \(model.displayName)")
             } else {
-                Text(model.sizeLabel).font(.caption).foregroundStyle(.secondary)
-                Button("Download") { controller.download(model) }
-                    .buttonStyle(.bordered).controlSize(.small)
-                    .disabled(controller.downloadingModelName != nil)
+                HStack(spacing: 8) {
+                    Text(model.sizeLabel)
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.secondary)
+                        .monospacedDigit()
+                    Button("Download") { controller.download(model) }
+                        .buttonStyle(.bordered)
+                        .controlSize(.small)
+                        .disabled(controller.downloadingModelName != nil)
+                }
             }
         }
-        .padding(.vertical, 9)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(minHeight: 54)
     }
 
     private var aboutTab: some View {
-        VStack(spacing: 10) {
-            Image(nsImage: NSApp.applicationIconImage).resizable().scaledToFit().frame(width: 64, height: 64)
-            Text("Rage Dictation").font(.system(size: 20, weight: .bold))
-            Text(controller.versionDescription).font(.caption).foregroundStyle(.secondary)
-            Text("Fast, private speech-to-text for macOS.").font(.system(size: 13))
-            Text("Developer: Patrick Gallagher (@pi0neerpat)").font(.caption).foregroundStyle(.secondary)
-            Link("github.com/pi0neerpat/rage-dictation", destination: URL(string: "https://github.com/pi0neerpat/rage-dictation")!)
-                .font(.caption)
-            Divider().frame(width: 300).padding(.vertical, 6)
-            HStack(spacing: 8) {
-                Button("Check for Updates", action: controller.checkForUpdates)
-                    .disabled(controller.isCheckingForUpdates)
-                updateStatus
+        VStack(spacing: 0) {
+            Spacer(minLength: 16)
+
+            VStack(spacing: 10) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 76, height: 76)
+
+                VStack(spacing: 3) {
+                    Text("Rage Dictation")
+                        .font(.system(size: 22, weight: .semibold))
+                    Text(controller.versionDescription)
+                        .font(.system(size: 12))
+                        .foregroundColor(.secondary)
+                        .monospacedDigit()
+                }
+
+                Text("Fast, private speech-to-text for macOS.")
+                    .font(.system(size: 13))
+                    .foregroundColor(.secondary)
+                    .padding(.top, 2)
+
+                HStack(spacing: 6) {
+                    Text("Patrick Gallagher")
+                        .foregroundColor(.secondary)
+                    Text("·")
+                        .foregroundColor(.secondary.opacity(0.6))
+                    Link("GitHub", destination: URL(string: "https://github.com/pi0neerpat/rage-dictation")!)
+                }
+                .font(.system(size: 12))
+                .padding(.top, 2)
+
+                Divider()
+                    .frame(width: 240)
+                    .padding(.vertical, 10)
+
+                VStack(spacing: 10) {
+                    Button("Check for Updates", action: controller.checkForUpdates)
+                        .disabled(controller.isCheckingForUpdates)
+
+                    updateStatus
+                        .frame(minHeight: 44, alignment: .top)
+                }
             }
-            Spacer(minLength: 0)
+            .multilineTextAlignment(.center)
+
+            Spacer(minLength: 16)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(24)
+        .padding(.horizontal, 28)
     }
 
     @ViewBuilder
     private var updateStatus: some View {
         if controller.isCheckingForUpdates {
-            Text("Checking…").font(.caption).foregroundStyle(.secondary)
+            Text("Checking for updates…")
+                .font(.caption)
+                .foregroundColor(.secondary)
         } else if let result = controller.updateResult {
             switch result {
             case .upToDate(let current):
-                Text("Up to date (v\(current))").font(.caption).foregroundStyle(.secondary)
+                Text("You’re up to date (v\(current)).")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
             case .updateAvailable(let latest, let releaseURL, let dmgURL, _):
-                HStack(spacing: 6) {
-                    Text("Update available (\(latest))").font(.caption).foregroundStyle(.secondary)
-                    Button("Download Update") { NSWorkspace.shared.open(dmgURL ?? releaseURL) }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
+                VStack(spacing: 6) {
+                    Text("Version \(latest) is available.")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                    Button("Download Update") {
+                        NSWorkspace.shared.open(dmgURL ?? releaseURL)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.small)
                 }
             case .noReleasesYet:
-                Text("No releases yet").font(.caption).foregroundStyle(.secondary)
+                Text("No releases published yet.")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
             case .failed(let message):
-                Text("Couldn't check for updates: \(message)")
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                Text("Couldn’t check for updates: \(message)")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .lineLimit(2)
+                    .frame(maxWidth: 360)
             }
+        } else {
+            Color.clear.frame(height: 1)
         }
     }
 }
@@ -415,11 +598,11 @@ private struct OnboardingFlowView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.horizontal, 24)
-            .padding(.vertical, 16)
+            .padding(.horizontal, 26)
+            .padding(.vertical, 14)
             Divider()
             footerBar
-                .padding(.horizontal, 20)
+                .padding(.horizontal, 22)
                 .padding(.vertical, 12)
         }
         .onAppear {
@@ -438,26 +621,42 @@ private struct OnboardingFlowView: View {
     }
 
     private var stepBar: some View {
-        HStack(spacing: 12) {
-            ForEach(steps, id: \.number) { item in
+        HStack(spacing: 0) {
+            ForEach(Array(steps.enumerated()), id: \.element.number) { index, item in
                 let isActive = controller.setupStep == item.number
+                let isCompleted = item.number < controller.setupStep
                 Button {
                     controller.setupStep = item.number
                 } label: {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 7) {
                         Text("\(item.number)")
                             .font(.system(size: 11, weight: .semibold))
-                            .frame(width: 18, height: 18)
-                            .background(Circle().fill(isActive ? Color.accentColor : Color.secondary.opacity(0.2)))
-                            .foregroundColor(isActive ? .white : .primary)
+                            .frame(width: 20, height: 20)
+                            .background(
+                                Circle().fill(
+                                    isActive
+                                        ? Color.accentColor
+                                        : (isCompleted ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.18))
+                                )
+                            )
+                            .foregroundColor(
+                                isActive ? .white : (isCompleted ? .accentColor : .secondary)
+                            )
                         Text(item.title)
-                            .font(.system(size: 12, weight: isActive ? .semibold : .regular))
+                            .font(.system(size: 12, weight: isActive ? .semibold : .medium))
                             .foregroundColor(isActive ? .primary : .secondary)
                     }
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 3)
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                if item.number != steps.last?.number {
-                    Text("·").foregroundStyle(.tertiary)
+
+                if index < steps.count - 1 {
+                    Rectangle()
+                        .fill(Color(nsColor: .separatorColor).opacity(0.8))
+                        .frame(width: 34, height: 1)
+                        .padding(.horizontal, 4)
                 }
             }
         }
@@ -466,67 +665,94 @@ private struct OnboardingFlowView: View {
     }
 
     private var welcomeStep: some View {
-        VStack(spacing: 14) {
-            Image(nsImage: NSApp.applicationIconImage)
-                .resizable()
-                .scaledToFit()
-                .frame(width: 56, height: 56)
-            VStack(spacing: 4) {
-                Text("Welcome to Rage Dictation")
-                    .font(.system(size: 19, weight: .bold))
-                Text("Fast, private speech-to-text for macOS.")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
+        VStack(spacing: 0) {
+            Spacer(minLength: 0)
+
+            VStack(spacing: 8) {
+                Image(nsImage: NSApp.applicationIconImage)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(width: 52, height: 52)
+                VStack(spacing: 3) {
+                    Text("Welcome to Rage Dictation")
+                        .font(.system(size: 20, weight: .semibold))
+                    Text("Fast, private speech-to-text for macOS.")
+                        .font(.system(size: 13))
+                        .foregroundColor(.secondary)
+                }
             }
-            VStack(alignment: .leading, spacing: 10) {
+            .padding(.bottom, 16)
+
+            InsetGroupContainer {
                 featureRow(icon: "mic.fill", title: "Push-to-Talk", detail: "Hold Right ⌘ to record, release to transcribe.")
+                Divider().padding(.leading, 44)
                 featureRow(icon: "waveform.circle.fill", title: "Hands-Free Double-Tap", detail: "Double-tap Right ⌘ to keep dictating; tap to stop.")
+                Divider().padding(.leading, 44)
                 featureRow(icon: "lock.shield.fill", title: "100% Local Whisper", detail: "Runs on your Mac with zero cloud uploads.")
+                Divider().padding(.leading, 44)
                 featureRow(icon: "text.cursor", title: "Streams into Any App", detail: "Types directly wherever your cursor is.")
             }
-            .padding(.top, 4)
+
             Spacer(minLength: 0)
         }
     }
 
     private func featureRow(icon: String, title: String, detail: String) -> some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(spacing: 12) {
             Image(systemName: icon)
-                .font(.system(size: 14))
+                .font(.system(size: 14, weight: .medium))
                 .foregroundColor(.accentColor)
-                .frame(width: 22, alignment: .center)
-                .padding(.top, 1)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(title).font(.system(size: 13, weight: .medium))
-                Text(detail).font(.caption).foregroundStyle(.secondary)
+                .frame(width: 20, alignment: .center)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 13, weight: .medium))
+                Text(detail)
+                    .font(.system(size: 11.5))
+                    .foregroundColor(.secondary)
             }
             Spacer(minLength: 0)
         }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 12)
     }
 
     private var permissionsStep: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 0) {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Grant Permissions")
-                    .font(.system(size: 17, weight: .bold))
-                Text("Rage Dictation needs Microphone and Accessibility access to listen and type.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(.system(size: 18, weight: .semibold))
+                Text("Allow Microphone and Accessibility access so Rage Dictation can listen and type.")
+                    .font(.system(size: 13))
+                    .foregroundColor(.secondary)
             }
-            permissionRow(
-                title: "Microphone",
-                granted: micStatus == .authorized,
-                statusText: micStatus == .authorized ? "Allowed" : "Not Allowed",
-                buttonTitle: "Allow Microphone",
-                action: requestMicrophone
-            )
-            permissionRow(
-                title: "Accessibility",
-                granted: accessibilityTrusted,
-                statusText: accessibilityTrusted ? "Allowed" : "Required to type",
-                buttonTitle: "Allow Accessibility",
-                action: requestAccessibility
-            )
+            .padding(.top, 4)
+            .padding(.bottom, 18)
+
+            InsetGroupContainer {
+                permissionRow(
+                    title: "Microphone",
+                    granted: micStatus == .authorized,
+                    statusText: micStatus == .authorized ? "Allowed" : "Not allowed",
+                    buttonTitle: "Allow Microphone",
+                    action: requestMicrophone
+                )
+                Divider().padding(.leading, 44)
+                permissionRow(
+                    title: "Accessibility",
+                    granted: accessibilityTrusted,
+                    statusText: accessibilityTrusted ? "Allowed" : "Required to type",
+                    buttonTitle: "Allow Accessibility",
+                    action: requestAccessibility
+                )
+            }
+
+            Text("Accessibility enables typing and suppresses macOS’s double-Command Dictation popup.")
+                .font(.system(size: 11.5))
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 12)
+                .padding(.horizontal, 2)
+
             Spacer(minLength: 0)
         }
     }
@@ -539,69 +765,87 @@ private struct OnboardingFlowView: View {
         action: @escaping () -> Void
     ) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: granted ? "checkmark.circle.fill" : "exclamationmark.circle")
-                .font(.system(size: 18))
-                .foregroundColor(granted ? .green : .orange)
+            Image(systemName: granted ? "checkmark.circle.fill" : "circle")
+                .font(.system(size: 17))
+                .foregroundColor(granted ? .green : .secondary)
+                .frame(width: 20, alignment: .center)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 13, weight: .semibold))
+                Text(title)
+                    .font(.system(size: 13, weight: .semibold))
                 Text(statusText)
-                    .font(.caption)
+                    .font(.system(size: 11.5))
                     .foregroundColor(granted ? .green : .secondary)
             }
-            Spacer()
+            Spacer(minLength: 8)
             if !granted {
                 Button(buttonTitle, action: action)
                     .buttonStyle(.bordered)
                     .controlSize(.small)
             }
         }
-        .padding(12)
-        .background(
-            RoundedRectangle(cornerRadius: 8)
-                .fill(Color(NSColor.controlBackgroundColor))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 8)
-                .stroke(Color(NSColor.separatorColor), lineWidth: 1)
-        )
+        .padding(.horizontal, 14)
+        .padding(.vertical, 14)
     }
 
     private var tryItStep: some View {
         let ready = controller.hasReadyLocalSetup()
         return VStack(alignment: .leading, spacing: 10) {
-            Text("Try It Now")
-                .font(.system(size: 17, weight: .bold))
-            Text("Hold **Right ⌘** (or double-tap **Right ⌘**) and speak — your dictation will type right here:")
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Try It Now")
+                    .font(.system(size: 18, weight: .semibold))
+                HStack(spacing: 5) {
+                    Text("Hold or double-tap")
+                    KeycapBadge("Right ⌘")
+                    Text("and speak — your dictation will type right here:")
+                }
                 .font(.system(size: 13))
-                .foregroundStyle(.secondary)
+                .foregroundColor(.secondary)
+            }
+            .padding(.top, 2)
+
             ZStack(alignment: .topLeading) {
                 AutofocusTextView(text: $scratchpadText, focusToken: localFocusToken)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipShape(RoundedRectangle(cornerRadius: Layout.groupCornerRadius))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Layout.groupCornerRadius)
+                            .stroke(Color(nsColor: .separatorColor).opacity(Layout.borderOpacity), lineWidth: 1)
+                    )
                 if scratchpadText.isEmpty {
-                    Text("Click nowhere — start speaking and watch words appear here…")
+                    Text("Start speaking and watch words appear here…")
                         .font(.system(size: 14))
-                        .foregroundStyle(.tertiary)
-                        .padding(.horizontal, 13)
-                        .padding(.vertical, 9)
+                        .foregroundColor(Color(nsColor: .placeholderTextColor))
+                        .padding(.horizontal, 15)
+                        .padding(.vertical, 11)
                         .allowsHitTesting(false)
                 }
             }
-            .frame(minHeight: 140)
+            .frame(minHeight: 165, maxHeight: .infinity)
+
             if !ready.hasModel || !ready.hasExecutable {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
+                        .font(.system(size: 12))
                         .foregroundColor(.orange)
                     Text(missingSetupMessage(hasModel: ready.hasModel, hasExecutable: ready.hasExecutable))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    Spacer()
+                        .font(.system(size: 11.5))
+                        .foregroundColor(.secondary)
+                        .lineLimit(2)
+                    Spacer(minLength: 8)
                     Button("Open Models", action: onOpenModels)
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                 }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 7)
-                .background(RoundedRectangle(cornerRadius: 7).fill(Color.orange.opacity(0.1)))
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(
+                    RoundedRectangle(cornerRadius: 8)
+                        .fill(Color.orange.opacity(0.1))
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(Color.orange.opacity(0.28), lineWidth: 1)
+                )
             }
         }
     }
@@ -626,7 +870,7 @@ private struct OnboardingFlowView: View {
                 if !isStandalone && showSavedBadge {
                     HStack(spacing: 4) {
                         Image(systemName: "checkmark.circle.fill").foregroundColor(.green)
-                        Text("Saved").font(.caption).foregroundStyle(.secondary)
+                        Text("Saved").font(.caption).foregroundColor(.secondary)
                     }
                     .padding(.trailing, 4)
                 }
@@ -699,10 +943,6 @@ private struct AutofocusTextView: NSViewRepresentable {
         scrollView.borderType = .noBorder
         scrollView.drawsBackground = true
         scrollView.backgroundColor = .textBackgroundColor
-        scrollView.wantsLayer = true
-        scrollView.layer?.cornerRadius = 8
-        scrollView.layer?.borderWidth = 1
-        scrollView.layer?.borderColor = NSColor.separatorColor.cgColor
 
         let textView = NSTextView()
         textView.delegate = context.coordinator
@@ -712,7 +952,7 @@ private struct AutofocusTextView: NSViewRepresentable {
         textView.font = .systemFont(ofSize: 14)
         textView.textColor = .labelColor
         textView.backgroundColor = .textBackgroundColor
-        textView.textContainerInset = NSSize(width: 8, height: 8)
+        textView.textContainerInset = NSSize(width: 10, height: 10)
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]

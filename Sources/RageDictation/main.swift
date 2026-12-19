@@ -107,6 +107,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var item: NSStatusItem!
     private let statusMenu = NSMenu()
     private var monitors: [Any] = []
+    private var eventTap: CFMachPort?
+    private var eventTapSource: CFRunLoopSource?
+    private var eventTapUpgradeTimer: Timer?
+    private var hotkeyEnabled = false
     private var audioQueue: AudioQueueRef?
     private let callbackQueue = DispatchQueue(label: "rage-dictation.capture")
     private let streamQueue = DispatchQueue(label: "rage-dictation.transcription")
@@ -285,7 +289,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             download: { [weak self] in self?.startModelDownload($0) },
             cancel: { [weak self] in self?.cancelModelDownload() },
             delete: { [weak self] in self?.deleteLocalModel($0) },
-            onPermissionsUpdated: { [weak self] in self?.refreshMenu() }
+            onPermissionsUpdated: { [weak self] in self?.onPermissionsUpdated() }
         )
         settingsWindowController = controller
         return controller
@@ -408,7 +412,103 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc private func quit() { NSApp.terminate(nil) }
 
+    private func onPermissionsUpdated() {
+        refreshMenu()
+        if hotkeyEnabled && eventTap == nil {
+            if installEventTap() {
+                stopFallbackMonitors()
+                stopEventTapUpgradeTimer()
+            }
+        }
+    }
+
     private func installHotkey() {
+        hotkeyEnabled = true
+        if installEventTap() {
+            stopFallbackMonitors()
+            stopEventTapUpgradeTimer()
+            return
+        }
+        installFallbackMonitors()
+        startEventTapUpgradeTimer()
+    }
+
+    private func installEventTap() -> Bool {
+        if eventTap != nil { return true }
+        let mask: CGEventMask = (1 << CGEventType.flagsChanged.rawValue)
+            | (1 << CGEventType.keyDown.rawValue)
+            | (1 << CGEventType.keyUp.rawValue)
+        let refcon = Unmanaged.passUnretained(self).toOpaque()
+        let callback: CGEventTapCallBack = { _, type, event, userInfo in
+            guard let userInfo else { return Unmanaged.passUnretained(event) }
+            let delegate = Unmanaged<AppDelegate>.fromOpaque(userInfo).takeUnretainedValue()
+            return delegate.handleEventTap(type: type, event: event)
+        }
+        let tap = CGEvent.tapCreate(
+            tap: .cghidEventTap,
+            place: .headInsertEventTap,
+            options: .defaultTap,
+            eventsOfInterest: mask,
+            callback: callback,
+            userInfo: refcon
+        ) ?? CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .defaultTap,
+            eventsOfInterest: mask,
+            callback: callback,
+            userInfo: refcon
+        )
+        guard let tap else { return false }
+        guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
+            CFMachPortInvalidate(tap)
+            return false
+        }
+        eventTap = tap
+        eventTapSource = source
+        CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
+        CGEvent.tapEnable(tap: tap, enable: true)
+        return true
+    }
+
+    private func handleEventTap(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
+        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+            if let eventTap {
+                CGEvent.tapEnable(tap: eventTap, enable: true)
+            }
+            return Unmanaged.passUnretained(event)
+        }
+        if event.getIntegerValueField(.eventSourceUserData) == UnicodeTyper.syntheticEventTag {
+            return Unmanaged.passUnretained(event)
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        let decision: HotkeyDecision
+        if type == .flagsChanged && event.getIntegerValueField(.keyboardEventKeycode) == 54 {
+            let flags = event.flags
+            let raw = flags.rawValue
+            let rightCommand = (raw & rightCommandDeviceMask) != 0
+            // Ignore maskSecondaryFn so globe/fn state doesn't break Right ⌘ detection.
+            let noOtherModifiers = flags.intersection([.maskShift, .maskControl, .maskAlternate]).isEmpty
+                && (raw & leftCommandDeviceMask) == 0
+            decision = (rightCommand && noOtherModifiers)
+                ? hotkeyState.rightCommandDownDecision(at: now)
+                : hotkeyState.rightCommandUpDecision(at: now)
+        } else if type == .keyDown || type == .flagsChanged {
+            decision = hotkeyState.otherKeyOrModifierPressedDecision(at: now)
+        } else {
+            return Unmanaged.passUnretained(event)
+        }
+        if decision.action != .none {
+            let action = decision.action
+            DispatchQueue.main.async { [weak self] in
+                self?.handleHotkeyAction(action)
+            }
+        }
+        return decision.consumeEvent ? nil : Unmanaged.passUnretained(event)
+    }
+
+    private func installFallbackMonitors() {
+        guard monitors.isEmpty else { return }
         let mask: NSEvent.EventTypeMask = [.flagsChanged, .keyDown, .keyUp]
         if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] event in
             self?.handleHotkey(event)
@@ -423,30 +523,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func stopFallbackMonitors() {
+        monitors.forEach(NSEvent.removeMonitor)
+        monitors.removeAll()
+    }
+
+    private func startEventTapUpgradeTimer() {
+        stopEventTapUpgradeTimer()
+        eventTapUpgradeTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+            guard let self, self.hotkeyEnabled, self.eventTap == nil else { return }
+            if self.installEventTap() {
+                self.stopFallbackMonitors()
+                self.stopEventTapUpgradeTimer()
+                self.refreshMenu()
+            }
+        }
+    }
+
+    private func stopEventTapUpgradeTimer() {
+        eventTapUpgradeTimer?.invalidate()
+        eventTapUpgradeTimer = nil
+    }
+
     private func handleHotkey(_ event: NSEvent) {
         if event.cgEvent?.getIntegerValueField(.eventSourceUserData) == UnicodeTyper.syntheticEventTag {
             return
         }
-        let action: HotkeyAction
+        let now = ProcessInfo.processInfo.systemUptime
+        let decision: HotkeyDecision
         if event.type == .flagsChanged && event.keyCode == 54 {
             let raw = UInt64(event.modifierFlags.rawValue)
             let rightCommand = (raw & rightCommandDeviceMask) != 0
-            let otherModifiers = event.modifierFlags.intersection([.shift, .control, .option]).isEmpty
+            let noOtherModifiers = event.modifierFlags.intersection([.shift, .control, .option]).isEmpty
                 && (raw & leftCommandDeviceMask) == 0
-            action = (rightCommand && otherModifiers)
-                ? hotkeyState.rightCommandDown(at: event.timestamp)
-                : hotkeyState.rightCommandUp(at: event.timestamp)
+            decision = (rightCommand && noOtherModifiers)
+                ? hotkeyState.rightCommandDownDecision(at: now)
+                : hotkeyState.rightCommandUpDecision(at: now)
         } else if event.type == .keyDown || event.type == .flagsChanged {
-            action = hotkeyState.otherKeyOrModifierPressed(at: event.timestamp)
+            decision = hotkeyState.otherKeyOrModifierPressedDecision(at: now)
         } else {
             return
         }
-        handleHotkeyAction(action)
+        handleHotkeyAction(decision.action)
     }
 
     private func stopHotkeyMonitoring() {
-        monitors.forEach(NSEvent.removeMonitor)
-        monitors.removeAll()
+        hotkeyEnabled = false
+        stopEventTapUpgradeTimer()
+        stopFallbackMonitors()
+        if let source = eventTapSource {
+            CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
+            eventTapSource = nil
+        }
+        if let tap = eventTap {
+            CFMachPortInvalidate(tap)
+            eventTap = nil
+        }
     }
 
     private func handleHotkeyAction(_ action: HotkeyAction) {

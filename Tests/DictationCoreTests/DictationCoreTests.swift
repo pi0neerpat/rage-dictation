@@ -379,6 +379,93 @@ final class DictationCoreTests: XCTestCase {
         XCTAssertEqual(sm.rightCommandUp(at: 12.20), .stopRecording)
     }
 
+    func testHotkeyDecisionSuppressesDoubleTapAndHandsFreeStopOnly() {
+        var sm = HotkeyStateMachine()
+
+        // Single-hold PTT (0.5s): down and up both pass through
+        XCTAssertEqual(
+            sm.rightCommandDownDecision(at: 1.0),
+            HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false)
+        )
+        XCTAssertEqual(
+            sm.rightCommandUpDecision(at: 1.5),
+            HotkeyDecision(action: .stopRecording, consumeEvent: false)
+        )
+
+        // Quick Right ⌘ + C chord: down, otherKey, and up all pass through
+        XCTAssertEqual(
+            sm.rightCommandDownDecision(at: 2.0),
+            HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false)
+        )
+        XCTAssertEqual(
+            sm.otherKeyOrModifierPressedDecision(at: 2.08),
+            HotkeyDecision(action: .cancelQuickTap, consumeEvent: false)
+        )
+        XCTAssertEqual(
+            sm.rightCommandUpDecision(at: 2.15),
+            HotkeyDecision(action: .none, consumeEvent: false)
+        )
+
+        // Double-tap hands-free (0.1s tap 1, 0.2s gap, tap 2): tap 1 passes through, tap 2 swallowed
+        XCTAssertEqual(
+            sm.rightCommandDownDecision(at: 10.0),
+            HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false)
+        )
+        XCTAssertEqual(
+            sm.rightCommandUpDecision(at: 10.1),
+            HotkeyDecision(action: .cancelQuickTap, consumeEvent: false)
+        )
+        XCTAssertEqual(
+            sm.rightCommandDownDecision(at: 10.3),
+            HotkeyDecision(action: .startRecording(handsFree: true), consumeEvent: true)
+        )
+        XCTAssertTrue(sm.isHandsFree)
+        XCTAssertEqual(
+            sm.rightCommandUpDecision(at: 10.4),
+            HotkeyDecision(action: .none, consumeEvent: true)
+        )
+        XCTAssertTrue(sm.isHandsFree)
+
+        // Hands-free stop tap: down and up both swallowed, up stops recording
+        XCTAssertEqual(
+            sm.rightCommandDownDecision(at: 15.0),
+            HotkeyDecision(action: .none, consumeEvent: true)
+        )
+        XCTAssertEqual(
+            sm.rightCommandUpDecision(at: 15.1),
+            HotkeyDecision(action: .stopRecording, consumeEvent: true)
+        )
+        XCTAssertFalse(sm.isHandsFree)
+
+        // Chord while in hands-free keeps swallowed down/up pair balanced
+        XCTAssertEqual(
+            sm.rightCommandDownDecision(at: 20.0),
+            HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false)
+        )
+        XCTAssertEqual(
+            sm.rightCommandUpDecision(at: 20.1),
+            HotkeyDecision(action: .cancelQuickTap, consumeEvent: false)
+        )
+        XCTAssertEqual(
+            sm.rightCommandDownDecision(at: 20.25),
+            HotkeyDecision(action: .startRecording(handsFree: true), consumeEvent: true)
+        )
+        XCTAssertEqual(
+            sm.otherKeyOrModifierPressedDecision(at: 20.28),
+            HotkeyDecision(action: .none, consumeEvent: false)
+        )
+        XCTAssertEqual(
+            sm.rightCommandUpDecision(at: 20.35),
+            HotkeyDecision(action: .none, consumeEvent: true)
+        )
+        sm.reset()
+        XCTAssertFalse(sm.isHandsFree)
+        XCTAssertEqual(
+            sm.rightCommandUpDecision(at: 20.5),
+            HotkeyDecision(action: .none, consumeEvent: false)
+        )
+    }
+
     func testUnicodeTyperSyntheticEventTagIsNonZero() {
         XCTAssertNotEqual(UnicodeTyper.syntheticEventTag, 0)
     }
