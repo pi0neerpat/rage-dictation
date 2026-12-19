@@ -11,7 +11,7 @@ enum SettingsTab: Hashable {
 }
 
 private enum Layout {
-    static let settingsSize = NSSize(width: 600, height: 520)
+    static let settingsSize = NSSize(width: 600, height: 490)
     static let onboardingSize = NSSize(width: 580, height: 480)
     static let groupCornerRadius: CGFloat = 10
     static let borderOpacity: Double = 0.65
@@ -75,13 +75,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
             defer: false
         )
         window.title = "Rage Dictation"
-        window.minSize = Layout.settingsSize
-        window.maxSize = Layout.settingsSize
+        window.contentMinSize = Layout.settingsSize
+        window.contentMaxSize = Layout.settingsSize
         window.isReleasedWhenClosed = false
         window.collectionBehavior.insert(.moveToActiveSpace)
         super.init(window: window)
         window.delegate = self
-        window.contentViewController = NSHostingController(rootView: SettingsContentView(controller: self))
+        let hosting = NSHostingController(rootView: SettingsContentView(controller: self))
+        hosting.sizingOptions = []
+        window.contentViewController = hosting
+        window.setContentSize(Layout.settingsSize)
         window.center()
     }
 
@@ -145,12 +148,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
                 defer: false
             )
             created.title = "Welcome to Rage Dictation"
-            created.minSize = Layout.onboardingSize
-            created.maxSize = Layout.onboardingSize
+            created.contentMinSize = Layout.onboardingSize
+            created.contentMaxSize = Layout.onboardingSize
             created.isReleasedWhenClosed = false
             created.collectionBehavior.insert(.moveToActiveSpace)
             created.delegate = self
-            created.contentViewController = NSHostingController(
+            let hosting = NSHostingController(
                 rootView: OnboardingFlowView(
                     controller: self,
                     isStandalone: true,
@@ -160,8 +163,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
                         self?.show(tab: .models)
                     }
                 )
-                .frame(width: Layout.onboardingSize.width, height: Layout.onboardingSize.height)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             )
+            hosting.sizingOptions = []
+            created.contentViewController = hosting
+            created.setContentSize(Layout.onboardingSize)
             created.center()
             onboardingWindow = created
             window = created
@@ -302,7 +308,7 @@ private struct SettingsContentView: View {
                 .tabItem { Text("About") }
                 .tag(SettingsTab.about)
         }
-        .frame(width: Layout.settingsSize.width, height: Layout.settingsSize.height)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .alert("Delete downloaded model?", isPresented: Binding(
             get: { modelToDelete != nil },
             set: { if !$0 { modelToDelete = nil } }
