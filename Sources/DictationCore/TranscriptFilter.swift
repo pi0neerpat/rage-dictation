@@ -2,13 +2,32 @@ import Foundation
 
 public struct TranscriptSegment: Equatable {
     public let text: String
+    public let start: Double?
+    public let end: Double?
     public let noSpeechProb: Double?
     public let avgLogprob: Double?
+    public let minWordProb: Double?
+    public let trailingThankYouMinWordProb: Double?
+    public let segmentRMSdBFS: Double?
 
-    public init(text: String, noSpeechProb: Double? = nil, avgLogprob: Double? = nil) {
+    public init(
+        text: String,
+        start: Double? = nil,
+        end: Double? = nil,
+        noSpeechProb: Double? = nil,
+        avgLogprob: Double? = nil,
+        minWordProb: Double? = nil,
+        trailingThankYouMinWordProb: Double? = nil,
+        segmentRMSdBFS: Double? = nil
+    ) {
         self.text = text
+        self.start = start
+        self.end = end
         self.noSpeechProb = noSpeechProb
         self.avgLogprob = avgLogprob
+        self.minWordProb = minWordProb
+        self.trailingThankYouMinWordProb = trailingThankYouMinWordProb
+        self.segmentRMSdBFS = segmentRMSdBFS
     }
 }
 
@@ -31,9 +50,28 @@ public enum TranscriptFilter {
         "thank you very much",
         "thank you so much",
         "thanks",
+        "thanks so much",
+        "thanks very much",
+        "thanks a lot",
         "thank you all",
+        "thank you everyone",
         "thanks everyone",
+        "thank you guys",
+        "thanks guys",
+        "thank you for your time",
+        "thank you bye",
+        "thank you thank you",
     ]
+    private static let trailingThankYouSentence: NSRegularExpression = {
+        let alternatives = thankYouCandidates
+            .sorted { $0.count > $1.count }
+            .map { $0.split(separator: " ").map { NSRegularExpression.escapedPattern(for: String($0)) }.joined(separator: #"[,\s]+"#) }
+            .joined(separator: "|")
+        return try! NSRegularExpression(
+            pattern: #"(?<=[.!?])\s+(?:"# + alternatives + #")[.!?,;:\s]*$"#,
+            options: .caseInsensitive
+        )
+    }()
 
     public static func clean(_ input: String) -> String {
         let normalized = normalize(input)
@@ -58,21 +96,48 @@ public enum TranscriptFilter {
             if let noSpeechProb = segment.noSpeechProb, noSpeechProb >= 0.60 {
                 continue
             }
-            let cleaned = clean(segment.text)
+            var cleaned = clean(segment.text)
             guard !cleaned.isEmpty, !isYouTubeOutro(cleaned) else { continue }
 
-            if isThankYouHallucinationCandidate(cleaned) {
-                if let noSpeechProb = segment.noSpeechProb, noSpeechProb > 0.10 { continue }
-                if let avgLogprob = segment.avgLogprob, avgLogprob < -0.25 { continue }
-                if let audioRMSdBFS, audioRMSdBFS < -35.0 { continue }
+            let effectiveRMS = segment.segmentRMSdBFS ?? audioRMSdBFS
+            let hasConfidence = segment.noSpeechProb != nil || segment.avgLogprob != nil
 
-                let isTrailing = !kept.isEmpty
-                if isTrailing && ((segment.noSpeechProb ?? 1.0) > 0.05 || (segment.avgLogprob ?? -1.0) < -0.20) {
-                    continue
+            if hasTrailingThankYouSentence(cleaned) {
+                let shouldStrip: Bool
+                if hasConfidence || segment.trailingThankYouMinWordProb != nil {
+                    shouldStrip = (segment.trailingThankYouMinWordProb.map { $0 < 0.90 } ?? false)
+                        || (segment.noSpeechProb.map { $0 > 0.02 } ?? false)
+                        || (segment.avgLogprob.map { $0 < -0.15 } ?? false)
+                        || (effectiveRMS.map { $0 < -24.0 } ?? false)
+                } else {
+                    shouldStrip = effectiveRMS.map { $0 < -20.0 } ?? true
                 }
-                if segment.noSpeechProb == nil && segment.avgLogprob == nil {
-                    if isTrailing { continue }
-                    if let audioRMSdBFS, audioRMSdBFS < -32.0 { continue }
+                if shouldStrip {
+                    cleaned = stripTrailingThankYouSentence(cleaned)
+                    guard !cleaned.isEmpty, !isYouTubeOutro(cleaned) else { continue }
+                }
+            }
+
+            if isThankYouHallucinationCandidate(cleaned) {
+                let isTrailing = !kept.isEmpty
+                if isTrailing {
+                    guard (segment.noSpeechProb ?? 1.0) <= 0.01,
+                          (segment.avgLogprob ?? -1.0) >= -0.08,
+                          (segment.minWordProb ?? 1.0) >= 0.92,
+                          (effectiveRMS ?? -100.0) >= -22.0 else {
+                        continue
+                    }
+                } else if hasConfidence {
+                    guard (segment.noSpeechProb ?? 1.0) <= 0.02,
+                          (segment.avgLogprob ?? -1.0) >= -0.12,
+                          (segment.minWordProb ?? 1.0) >= 0.85,
+                          (effectiveRMS ?? 0.0) >= -24.0 else {
+                        continue
+                    }
+                } else {
+                    guard (effectiveRMS ?? -100.0) >= -20.0 else {
+                        continue
+                    }
                 }
             }
             kept.append(cleaned)
@@ -83,6 +148,19 @@ public enum TranscriptFilter {
 
     public static func isThankYouHallucinationCandidate(_ text: String) -> Bool {
         thankYouCandidates.contains(normalizedPhrase(text))
+    }
+
+    public static func hasTrailingThankYouSentence(_ text: String) -> Bool {
+        trailingThankYouSentence.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+    }
+
+    private static func stripTrailingThankYouSentence(_ text: String) -> String {
+        let stripped = trailingThankYouSentence.stringByReplacingMatches(
+            in: text,
+            range: NSRange(text.startIndex..., in: text),
+            withTemplate: ""
+        )
+        return normalize(stripped)
     }
 
     private static func isYouTubeOutro(_ text: String) -> Bool {

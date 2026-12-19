@@ -163,13 +163,16 @@ if [[ -e $old_app || -L $old_app ]]; then
     exit 1
   fi
 fi
+if [[ -e "/Applications/Rage Dictation.app" ]]; then
+  echo "Warning: /Applications/Rage Dictation.app exists alongside $app (duplicate bundle ID)." >&2
+fi
 if [[ -e $app || -L $app ]]; then
   bundle_id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null || true)
   if [[ -L $app || ( $bundle_id != com.pi0neerpat.rage-dictation && $bundle_id != com.patrickgallagher.ragedictation.app ) ]]; then
     echo "Move the existing $app before installing." >&2
     exit 1
   fi
-  if pgrep -f 'RageDictation[.]app/Contents/MacOS/RageDictation' >/dev/null; then
+  if pgrep -f 'Rage ?Dictation[.]app/Contents/MacOS/RageDictation' >/dev/null; then
     echo 'Quit Rage Dictation before installing the update.' >&2
     exit 1
   fi
@@ -230,7 +233,7 @@ if [[ ! -f $new_preferences && ( -f $rage_preferences || -f $best_preferences ) 
   mkdir -p "$(dirname "$new_preferences")"
   preference_stage=$(mktemp "$(dirname "$new_preferences")/.rage-preferences.XXXXXX")
   plutil -create xml1 "$preference_stage"
-  for key in backend model.local model.remote streaming last; do
+  for key in model.local streaming last; do
     value=
     key_path=${key//./\\.}
     found=false

@@ -22,38 +22,50 @@ final class DictationCoreTests: XCTestCase {
     }
 
     func testTranscriptFilterDropsLowConfidenceThankYouHallucinations() {
-        let candidates = ["Thank you.", "Thank you!", "Thanks.", "Thank you very much."]
+        let candidates = [
+            "Thank you.", "Thank you!", "Thanks.", "Thank you very much.",
+            "Thanks so much.", "Thank you guys.", "Thanks a lot.",
+            "Thanks very much.", "Thank you for your time.", "Thank you, bye.",
+            "Thank you, thank you.",
+        ]
         for phrase in candidates {
             XCTAssertTrue(TranscriptFilter.isThankYouHallucinationCandidate(phrase), "Expected candidate: \(phrase)")
             XCTAssertEqual(
                 TranscriptFilter.clean(
-                    segments: [TranscriptSegment(text: phrase, noSpeechProb: 0.15, avgLogprob: -0.10)],
-                    audioRMSdBFS: -20.0
+                    segments: [TranscriptSegment(text: phrase, noSpeechProb: 0.05, avgLogprob: -0.18)],
+                    audioRMSdBFS: -18.0
                 ),
                 ""
             )
             XCTAssertEqual(
                 TranscriptFilter.clean(
-                    segments: [TranscriptSegment(text: phrase, noSpeechProb: 0.02, avgLogprob: -0.30)],
-                    audioRMSdBFS: -20.0
+                    segments: [TranscriptSegment(text: phrase, noSpeechProb: 0.02, avgLogprob: -0.20)],
+                    audioRMSdBFS: -18.0
                 ),
                 ""
             )
             XCTAssertEqual(
                 TranscriptFilter.clean(
-                    segments: [TranscriptSegment(text: phrase, noSpeechProb: 0.02, avgLogprob: -0.10)],
-                    audioRMSdBFS: -38.0
+                    segments: [TranscriptSegment(text: phrase, noSpeechProb: 0.01, avgLogprob: -0.08, minWordProb: 0.70)],
+                    audioRMSdBFS: -18.0
                 ),
                 ""
             )
-            XCTAssertEqual(TranscriptFilter.clean(phrase, audioRMSdBFS: -34.0), "")
+            XCTAssertEqual(
+                TranscriptFilter.clean(
+                    segments: [TranscriptSegment(text: phrase, noSpeechProb: 0.01, avgLogprob: -0.08)],
+                    audioRMSdBFS: -28.0
+                ),
+                ""
+            )
+            XCTAssertEqual(TranscriptFilter.clean(phrase, audioRMSdBFS: -25.0), "")
         }
     }
 
     func testTranscriptFilterKeepsHighConfidenceStandaloneThankYou() {
         XCTAssertEqual(
             TranscriptFilter.clean(
-                segments: [TranscriptSegment(text: "Thank you.", noSpeechProb: 0.02, avgLogprob: -0.10)],
+                segments: [TranscriptSegment(text: "Thank you.", noSpeechProb: 0.02, avgLogprob: -0.10, minWordProb: 0.90)],
                 audioRMSdBFS: -18.0
             ),
             "Thank you."
@@ -61,10 +73,41 @@ final class DictationCoreTests: XCTestCase {
         XCTAssertEqual(TranscriptFilter.clean("Thank you.", audioRMSdBFS: -20.0), "Thank you.")
     }
 
+    func testTranscriptFilterStripsTrailingThankYouSentencesOnlyAfterPunctuation() {
+        XCTAssertEqual(
+            TranscriptFilter.clean(
+                segments: [TranscriptSegment(text: "Fix the build. Thank you.", noSpeechProb: 0.03, avgLogprob: -0.10)],
+                audioRMSdBFS: -18.0
+            ),
+            "Fix the build."
+        )
+        XCTAssertEqual(
+            TranscriptFilter.clean(
+                segments: [TranscriptSegment(text: "Run tests! Thanks so much.", noSpeechProb: 0.01, avgLogprob: -0.10, trailingThankYouMinWordProb: 0.80)],
+                audioRMSdBFS: -18.0
+            ),
+            "Run tests!"
+        )
+        XCTAssertEqual(
+            TranscriptFilter.clean(
+                segments: [TranscriptSegment(text: "Fix the build. Thanks a lot.", noSpeechProb: 0.01, avgLogprob: -0.05, trailingThankYouMinWordProb: 0.95)],
+                audioRMSdBFS: -18.0
+            ),
+            "Fix the build. Thanks a lot."
+        )
+        // Plain-text fallback strips trailing thank-you when quiet or nil RMS
+        XCTAssertEqual(TranscriptFilter.clean("Fix the build. Thank you.", audioRMSdBFS: nil), "Fix the build.")
+        XCTAssertEqual(TranscriptFilter.clean("Run tests! Thanks.", audioRMSdBFS: -25.0), "Run tests!")
+        // Mid-sentence thank-you is never stripped
+        let midSentence = "Fix the build. Thank you for reviewing this."
+        XCTAssertFalse(TranscriptFilter.hasTrailingThankYouSentence(midSentence))
+        XCTAssertEqual(TranscriptFilter.clean(midSentence), midSentence)
+    }
+
     func testTranscriptFilterDropsTrailingLowConfidenceThankYou() {
         let segments = [
             TranscriptSegment(text: "Ship the release today.", noSpeechProb: 0.01, avgLogprob: -0.12),
-            TranscriptSegment(text: "Thank you.", noSpeechProb: 0.08, avgLogprob: -0.15),
+            TranscriptSegment(text: "Thank you.", noSpeechProb: 0.02, avgLogprob: -0.10),
         ]
         XCTAssertEqual(
             TranscriptFilter.clean(segments: segments, audioRMSdBFS: -18.0),
@@ -84,9 +127,9 @@ final class DictationCoreTests: XCTestCase {
             TranscriptFilter.clean(
                 segments: [
                     TranscriptSegment(text: "Ship the release today.", noSpeechProb: 0.01, avgLogprob: -0.12),
-                    TranscriptSegment(text: "Thank you.", noSpeechProb: 0.02, avgLogprob: -0.10),
+                    TranscriptSegment(text: "Thank you.", noSpeechProb: 0.01, avgLogprob: -0.05, minWordProb: 0.95, segmentRMSdBFS: -18.0),
                 ],
-                audioRMSdBFS: -18.0
+                audioRMSdBFS: -26.0
             ),
             "Ship the release today. Thank you."
         )
@@ -144,6 +187,55 @@ final class DictationCoreTests: XCTestCase {
         let plainJSON = #"{"text": "  Thank you.  "}"#
         XCTAssertEqual(Transcriber.parseServerResponse(Data(plainJSON.utf8), audioRMSdBFS: -38.0), "")
         XCTAssertEqual(Transcriber.parseServerResponse(Data(plainJSON.utf8), audioRMSdBFS: -20.0), "Thank you.")
+
+        // Per-segment RMS slicing drops quiet trailing thank-you even when overall audio is loud
+        let sampleRate = 1_000
+        let loudSpeech = (0..<sampleRate).map { Float(0.25 * sin(2.0 * .pi * 220.0 * Double($0) / Double(sampleRate))) }
+        let quietTail = [Float](repeating: 0.01, count: sampleRate) // -40 dBFS
+        let combined = loudSpeech + quietTail
+        XCTAssertGreaterThan(Transcriber.sliceRMSdBFS(samples: combined, sampleRate: sampleRate, startSeconds: 0.0, endSeconds: 1.0)!, -16.0)
+        XCTAssertLessThan(Transcriber.sliceRMSdBFS(samples: combined, sampleRate: sampleRate, startSeconds: 1.0, endSeconds: 2.0)!, -35.0)
+        XCTAssertNil(Transcriber.sliceRMSdBFS(samples: [], sampleRate: sampleRate, startSeconds: 0.0, endSeconds: 1.0))
+        XCTAssertNil(Transcriber.sliceRMSdBFS(samples: combined, sampleRate: sampleRate, startSeconds: 1.0, endSeconds: 1.0))
+
+        let slicedJSON = """
+        {
+          "segments": [
+            {"id": 0, "start": 0.0, "end": 1.0, "text": " Ship it.", "no_speech_prob": 0.005, "avg_logprob": -0.05},
+            {"id": 1, "start": 1.0, "end": 2.0, "text": " Thank you.", "no_speech_prob": 0.005, "avg_logprob": -0.04,
+             "words": [{"word": " Thank", "probability": 0.99}, {"word": " you.", "probability": 0.98}]}
+          ]
+        }
+        """
+        XCTAssertEqual(
+            Transcriber.parseServerResponse(Data(slicedJSON.utf8), samples: combined, sampleRate: sampleRate, audioRMSdBFS: -15.0),
+            "Ship it."
+        )
+
+        // Word-level probability strips inline trailing thank-you sentence
+        let wordProbJSON = """
+        {
+          "segments": [
+            {
+              "id": 0, "start": 0.0, "end": 1.0,
+              "text": " Fix the build. Thank you guys.",
+              "no_speech_prob": 0.005, "avg_logprob": -0.05,
+              "words": [
+                {"word": " Fix", "probability": 0.98},
+                {"word": " the", "probability": 0.99},
+                {"word": " build.", "probability": 0.97},
+                {"word": " Thank", "probability": 0.95},
+                {"word": " you", "probability": 0.96},
+                {"word": " guys.", "probability": 0.62}
+              ]
+            }
+          ]
+        }
+        """
+        XCTAssertEqual(
+            Transcriber.parseServerResponse(Data(wordProbJSON.utf8), samples: loudSpeech, sampleRate: sampleRate, audioRMSdBFS: -15.0),
+            "Fix the build."
+        )
     }
 
     func testTranscriberAudioStatsAndNearSilenceShortCircuit() throws {
@@ -167,7 +259,6 @@ final class DictationCoreTests: XCTestCase {
         let result = try Transcriber.transcribe(
             samples: silent,
             sampleRate: 16_000,
-            backend: .local,
             model: "nonexistent",
             stateDirectory: missingStateDir
         )
@@ -205,48 +296,48 @@ final class DictationCoreTests: XCTestCase {
     func testHotkeyStateMachinePTTHoldAndQuickTapCancel() {
         var sm = HotkeyStateMachine()
         XCTAssertEqual(sm.maxTapDuration, 0.30)
-        XCTAssertEqual(sm.rightCommandDown(at: 1.0), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
+        XCTAssertEqual(sm.rightCommandDown(at: 1.0), .startRecording(handsFree: false))
         XCTAssertFalse(sm.isHandsFree)
-        XCTAssertEqual(sm.rightCommandUp(at: 1.5), HotkeyDecision(action: .stopRecording, consumeEvent: false))
+        XCTAssertEqual(sm.rightCommandUp(at: 1.5), .stopRecording)
 
-        XCTAssertEqual(sm.rightCommandDown(at: 2.0), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
-        XCTAssertEqual(sm.rightCommandUp(at: 2.1), HotkeyDecision(action: .cancelQuickTap, consumeEvent: false))
+        XCTAssertEqual(sm.rightCommandDown(at: 2.0), .startRecording(handsFree: false))
+        XCTAssertEqual(sm.rightCommandUp(at: 2.1), .cancelQuickTap)
         XCTAssertFalse(sm.isHandsFree)
     }
 
     func testHotkeyStateMachineDoubleTapHandsFreeAndSoloStop() {
         var sm = HotkeyStateMachine()
         // Tap 1
-        XCTAssertEqual(sm.rightCommandDown(at: 10.00), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
-        XCTAssertEqual(sm.rightCommandUp(at: 10.10), HotkeyDecision(action: .cancelQuickTap, consumeEvent: false))
+        XCTAssertEqual(sm.rightCommandDown(at: 10.00), .startRecording(handsFree: false))
+        XCTAssertEqual(sm.rightCommandUp(at: 10.10), .cancelQuickTap)
         // Tap 2 within 0.40s window enters hands-free
-        XCTAssertEqual(sm.rightCommandDown(at: 10.25), HotkeyDecision(action: .startRecording(handsFree: true), consumeEvent: true))
+        XCTAssertEqual(sm.rightCommandDown(at: 10.25), .startRecording(handsFree: true))
         XCTAssertTrue(sm.isHandsFree)
-        XCTAssertEqual(sm.rightCommandUp(at: 10.35), HotkeyDecision(action: .none, consumeEvent: true))
+        XCTAssertEqual(sm.rightCommandUp(at: 10.35), .none)
         XCTAssertTrue(sm.isHandsFree)
 
         // Solo tap stops hands-free
-        XCTAssertEqual(sm.rightCommandDown(at: 20.00), HotkeyDecision(action: .none, consumeEvent: true))
+        XCTAssertEqual(sm.rightCommandDown(at: 20.00), .none)
         XCTAssertTrue(sm.isHandsFree)
-        XCTAssertEqual(sm.rightCommandUp(at: 20.12), HotkeyDecision(action: .stopRecording, consumeEvent: true))
+        XCTAssertEqual(sm.rightCommandUp(at: 20.12), .stopRecording)
         XCTAssertFalse(sm.isHandsFree)
     }
 
     func testHotkeyStateMachineIgnoresTypingAndChordsInHandsFree() {
         var sm = HotkeyStateMachine()
-        XCTAssertEqual(sm.rightCommandDown(at: 1.00), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
-        XCTAssertEqual(sm.rightCommandUp(at: 1.10), HotkeyDecision(action: .cancelQuickTap, consumeEvent: false))
-        XCTAssertEqual(sm.rightCommandDown(at: 1.25), HotkeyDecision(action: .startRecording(handsFree: true), consumeEvent: true))
-        XCTAssertEqual(sm.rightCommandUp(at: 1.35), HotkeyDecision(action: .none, consumeEvent: true))
+        XCTAssertEqual(sm.rightCommandDown(at: 1.00), .startRecording(handsFree: false))
+        XCTAssertEqual(sm.rightCommandUp(at: 1.10), .cancelQuickTap)
+        XCTAssertEqual(sm.rightCommandDown(at: 1.25), .startRecording(handsFree: true))
+        XCTAssertEqual(sm.rightCommandUp(at: 1.35), .none)
 
         // Normal typing & other modifiers do not stop hands-free
-        XCTAssertEqual(sm.otherKeyOrModifierPressed(at: 1.50), HotkeyDecision(action: .none, consumeEvent: false))
+        XCTAssertEqual(sm.otherKeyOrModifierPressed(at: 1.50), .none)
         XCTAssertTrue(sm.isHandsFree)
 
         // Right-Cmd + C chord does not stop hands-free
-        XCTAssertEqual(sm.rightCommandDown(at: 2.00), HotkeyDecision(action: .none, consumeEvent: true))
-        XCTAssertEqual(sm.otherKeyOrModifierPressed(at: 2.05), HotkeyDecision(action: .none, consumeEvent: false))
-        XCTAssertEqual(sm.rightCommandUp(at: 2.15), HotkeyDecision(action: .none, consumeEvent: false))
+        XCTAssertEqual(sm.rightCommandDown(at: 2.00), .none)
+        XCTAssertEqual(sm.otherKeyOrModifierPressed(at: 2.05), .none)
+        XCTAssertEqual(sm.rightCommandUp(at: 2.15), .none)
         XCTAssertTrue(sm.isHandsFree)
 
         // Reset clears hands-free cleanly
@@ -254,46 +345,125 @@ final class DictationCoreTests: XCTestCase {
         XCTAssertFalse(sm.isHandsFree)
     }
 
-    func testHotkeyStateMachineSuppressesSlightlySlowSecondTapWithoutEnteringHandsFree() {
-        var sm = HotkeyStateMachine()
-        XCTAssertEqual(sm.rightCommandDown(at: 1.00), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
-        XCTAssertEqual(sm.rightCommandUp(at: 1.10), HotkeyDecision(action: .cancelQuickTap, consumeEvent: false))
-        XCTAssertEqual(sm.rightCommandDown(at: 1.65), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: true))
-        XCTAssertFalse(sm.isHandsFree)
-        XCTAssertEqual(sm.rightCommandUp(at: 1.75), HotkeyDecision(action: .cancelQuickTap, consumeEvent: true))
-        XCTAssertFalse(sm.isHandsFree)
-    }
-
     func testHotkeyStateMachineSlowTapsAndKeyBetweenTapsDoNotTriggerHandsFree() {
         var sm = HotkeyStateMachine()
-        XCTAssertEqual(sm.rightCommandDown(at: 1.00), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
-        XCTAssertEqual(sm.rightCommandUp(at: 1.10), HotkeyDecision(action: .cancelQuickTap, consumeEvent: false))
-        XCTAssertEqual(sm.rightCommandDown(at: 1.95), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
-        XCTAssertEqual(sm.rightCommandUp(at: 2.45), HotkeyDecision(action: .stopRecording, consumeEvent: false))
+        // Slow second tap (> 0.40s) stays normal PTT
+        XCTAssertEqual(sm.rightCommandDown(at: 1.00), .startRecording(handsFree: false))
+        XCTAssertEqual(sm.rightCommandUp(at: 1.10), .cancelQuickTap)
+        XCTAssertEqual(sm.rightCommandDown(at: 1.60), .startRecording(handsFree: false))
+        XCTAssertFalse(sm.isHandsFree)
+        XCTAssertEqual(sm.rightCommandUp(at: 2.10), .stopRecording)
 
         // Key press between quick taps resets double-tap window
-        XCTAssertEqual(sm.rightCommandDown(at: 3.00), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
-        XCTAssertEqual(sm.rightCommandUp(at: 3.10), HotkeyDecision(action: .cancelQuickTap, consumeEvent: false))
-        XCTAssertEqual(sm.otherKeyOrModifierPressed(at: 3.15), HotkeyDecision(action: .none, consumeEvent: false))
-        XCTAssertEqual(sm.rightCommandDown(at: 3.20), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
+        XCTAssertEqual(sm.rightCommandDown(at: 3.00), .startRecording(handsFree: false))
+        XCTAssertEqual(sm.rightCommandUp(at: 3.10), .cancelQuickTap)
+        XCTAssertEqual(sm.otherKeyOrModifierPressed(at: 3.15), .none)
+        XCTAssertEqual(sm.rightCommandDown(at: 3.20), .startRecording(handsFree: false))
         XCTAssertFalse(sm.isHandsFree)
-        XCTAssertEqual(sm.rightCommandUp(at: 3.25), HotkeyDecision(action: .cancelQuickTap, consumeEvent: false))
+        XCTAssertEqual(sm.rightCommandUp(at: 3.25), .cancelQuickTap)
 
         // Short Right-Cmd + key chord (< maxTapDuration) cancels quick tap and ignores release
-        XCTAssertEqual(sm.rightCommandDown(at: 5.00), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
-        XCTAssertEqual(sm.otherKeyOrModifierPressed(at: 5.08), HotkeyDecision(action: .cancelQuickTap, consumeEvent: false))
-        XCTAssertEqual(sm.rightCommandUp(at: 5.15), HotkeyDecision(action: .none, consumeEvent: false))
+        XCTAssertEqual(sm.rightCommandDown(at: 5.00), .startRecording(handsFree: false))
+        XCTAssertEqual(sm.otherKeyOrModifierPressed(at: 5.08), .cancelQuickTap)
+        XCTAssertEqual(sm.rightCommandUp(at: 5.15), .none)
         XCTAssertFalse(sm.isHandsFree)
 
         // Long PTT hold (>= maxTapDuration) + accidental key press finishes recording instead of cancelling
-        XCTAssertEqual(sm.rightCommandDown(at: 10.00), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
-        XCTAssertEqual(sm.otherKeyOrModifierPressed(at: 11.50), HotkeyDecision(action: .stopRecording, consumeEvent: false))
-        XCTAssertEqual(sm.rightCommandUp(at: 11.60), HotkeyDecision(action: .none, consumeEvent: false))
+        XCTAssertEqual(sm.rightCommandDown(at: 10.00), .startRecording(handsFree: false))
+        XCTAssertEqual(sm.otherKeyOrModifierPressed(at: 11.50), .stopRecording)
+        XCTAssertEqual(sm.rightCommandUp(at: 11.60), .none)
         XCTAssertFalse(sm.isHandsFree)
         // Does not falsely trigger hands-free on next tap
-        XCTAssertEqual(sm.rightCommandDown(at: 11.70), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
+        XCTAssertEqual(sm.rightCommandDown(at: 11.70), .startRecording(handsFree: false))
         XCTAssertFalse(sm.isHandsFree)
-        XCTAssertEqual(sm.rightCommandUp(at: 12.20), HotkeyDecision(action: .stopRecording, consumeEvent: false))
+        XCTAssertEqual(sm.rightCommandUp(at: 12.20), .stopRecording)
+    }
+
+    func testHotkeyDecisionSuppressesDoubleTapAndHandsFreeStopOnly() {
+        var sm = HotkeyStateMachine()
+
+        // Single-hold PTT (0.5s): down and up both pass through
+        XCTAssertEqual(
+            sm.rightCommandDownDecision(at: 1.0),
+            HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false)
+        )
+        XCTAssertEqual(
+            sm.rightCommandUpDecision(at: 1.5),
+            HotkeyDecision(action: .stopRecording, consumeEvent: false)
+        )
+
+        // Quick Right ⌘ + C chord: down, otherKey, and up all pass through
+        XCTAssertEqual(
+            sm.rightCommandDownDecision(at: 2.0),
+            HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false)
+        )
+        XCTAssertEqual(
+            sm.otherKeyOrModifierPressedDecision(at: 2.08),
+            HotkeyDecision(action: .cancelQuickTap, consumeEvent: false)
+        )
+        XCTAssertEqual(
+            sm.rightCommandUpDecision(at: 2.15),
+            HotkeyDecision(action: .none, consumeEvent: false)
+        )
+
+        // Double-tap hands-free (0.1s tap 1, 0.2s gap, tap 2): tap 1 passes through, tap 2 swallowed
+        XCTAssertEqual(
+            sm.rightCommandDownDecision(at: 10.0),
+            HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false)
+        )
+        XCTAssertEqual(
+            sm.rightCommandUpDecision(at: 10.1),
+            HotkeyDecision(action: .cancelQuickTap, consumeEvent: false)
+        )
+        XCTAssertEqual(
+            sm.rightCommandDownDecision(at: 10.3),
+            HotkeyDecision(action: .startRecording(handsFree: true), consumeEvent: true)
+        )
+        XCTAssertTrue(sm.isHandsFree)
+        XCTAssertEqual(
+            sm.rightCommandUpDecision(at: 10.4),
+            HotkeyDecision(action: .none, consumeEvent: true)
+        )
+        XCTAssertTrue(sm.isHandsFree)
+
+        // Hands-free stop tap: down and up both swallowed, up stops recording
+        XCTAssertEqual(
+            sm.rightCommandDownDecision(at: 15.0),
+            HotkeyDecision(action: .none, consumeEvent: true)
+        )
+        XCTAssertEqual(
+            sm.rightCommandUpDecision(at: 15.1),
+            HotkeyDecision(action: .stopRecording, consumeEvent: true)
+        )
+        XCTAssertFalse(sm.isHandsFree)
+
+        // Chord while in hands-free keeps swallowed down/up pair balanced
+        XCTAssertEqual(
+            sm.rightCommandDownDecision(at: 20.0),
+            HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false)
+        )
+        XCTAssertEqual(
+            sm.rightCommandUpDecision(at: 20.1),
+            HotkeyDecision(action: .cancelQuickTap, consumeEvent: false)
+        )
+        XCTAssertEqual(
+            sm.rightCommandDownDecision(at: 20.25),
+            HotkeyDecision(action: .startRecording(handsFree: true), consumeEvent: true)
+        )
+        XCTAssertEqual(
+            sm.otherKeyOrModifierPressedDecision(at: 20.28),
+            HotkeyDecision(action: .none, consumeEvent: false)
+        )
+        XCTAssertEqual(
+            sm.rightCommandUpDecision(at: 20.35),
+            HotkeyDecision(action: .none, consumeEvent: true)
+        )
+        sm.reset()
+        XCTAssertFalse(sm.isHandsFree)
+        XCTAssertEqual(
+            sm.rightCommandUpDecision(at: 20.5),
+            HotkeyDecision(action: .none, consumeEvent: false)
+        )
     }
 
     func testUnicodeTyperSyntheticEventTagIsNonZero() {

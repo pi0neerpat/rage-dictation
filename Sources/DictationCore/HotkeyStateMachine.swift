@@ -20,7 +20,6 @@ public struct HotkeyDecision: Equatable {
 public struct HotkeyStateMachine {
     public let maxTapDuration: TimeInterval
     public let doubleTapWindow: TimeInterval
-    public let doubleTapSuppressionWindow: TimeInterval
 
     private enum State: Equatable {
         case idle
@@ -34,7 +33,7 @@ public struct HotkeyStateMachine {
 
     private var state: State = .idle
     private var lastQuickTapUpTime: TimeInterval?
-    private var suppressingRelease = false
+    private var suppressingCurrentRelease = false
 
     public var isHandsFree: Bool {
         switch state {
@@ -45,102 +44,103 @@ public struct HotkeyStateMachine {
         }
     }
 
-    public init(maxTapDuration: TimeInterval = 0.30, doubleTapWindow: TimeInterval = 0.40,
-                doubleTapSuppressionWindow: TimeInterval = 0.75) {
+    public init(maxTapDuration: TimeInterval = 0.30, doubleTapWindow: TimeInterval = 0.40) {
         self.maxTapDuration = maxTapDuration
         self.doubleTapWindow = doubleTapWindow
-        self.doubleTapSuppressionWindow = doubleTapSuppressionWindow
     }
 
-    public mutating func rightCommandDown(at now: TimeInterval) -> HotkeyDecision {
+    public mutating func rightCommandDown(at now: TimeInterval) -> HotkeyAction {
+        rightCommandDownDecision(at: now).action
+    }
+
+    public mutating func rightCommandUp(at now: TimeInterval) -> HotkeyAction {
+        rightCommandUpDecision(at: now).action
+    }
+
+    public mutating func otherKeyOrModifierPressed(at time: TimeInterval) -> HotkeyAction {
+        otherKeyOrModifierPressedDecision(at: time).action
+    }
+
+    public mutating func rightCommandDownDecision(at now: TimeInterval) -> HotkeyDecision {
         switch state {
         case .idle:
-            let timeSinceLastTap = lastQuickTapUpTime.map { now - $0 } ?? .infinity
-            lastQuickTapUpTime = nil
-            if timeSinceLastTap <= doubleTapWindow {
+            if let lastUp = lastQuickTapUpTime, now - lastUp <= doubleTapWindow {
+                lastQuickTapUpTime = nil
                 state = .handsFreeEntering
-                suppressingRelease = true
+                suppressingCurrentRelease = true
                 return HotkeyDecision(action: .startRecording(handsFree: true), consumeEvent: true)
             }
+            lastQuickTapUpTime = nil
             state = .pttDown(downTime: now)
-            suppressingRelease = timeSinceLastTap <= doubleTapSuppressionWindow
-            return HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: suppressingRelease)
+            suppressingCurrentRelease = false
+            return HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false)
         case .handsFree:
             state = .handsFreeStopCandidate
-            suppressingRelease = true
+            suppressingCurrentRelease = true
             return HotkeyDecision(action: .none, consumeEvent: true)
         case .pttDown, .chordIgnored, .handsFreeEntering, .handsFreeStopCandidate, .handsFreeChord:
-            return HotkeyDecision(action: .none, consumeEvent: suppressingRelease)
+            return HotkeyDecision(action: .none, consumeEvent: suppressingCurrentRelease)
         }
     }
 
-    public mutating func rightCommandUp(at now: TimeInterval) -> HotkeyDecision {
-        let consumeEvent = suppressingRelease
-        suppressingRelease = false
-        return HotkeyDecision(action: releaseAction(at: now), consumeEvent: consumeEvent)
-    }
-
-    private mutating func releaseAction(at now: TimeInterval) -> HotkeyAction {
+    public mutating func rightCommandUpDecision(at now: TimeInterval) -> HotkeyDecision {
+        let consume = suppressingCurrentRelease
+        suppressingCurrentRelease = false
         switch state {
         case .pttDown(let downTime):
             state = .idle
             if now - downTime < maxTapDuration {
                 lastQuickTapUpTime = now
-                return .cancelQuickTap
+                return HotkeyDecision(action: .cancelQuickTap, consumeEvent: false)
             }
             lastQuickTapUpTime = nil
-            return .stopRecording
+            return HotkeyDecision(action: .stopRecording, consumeEvent: false)
         case .chordIgnored:
             state = .idle
             lastQuickTapUpTime = nil
-            return .none
+            return HotkeyDecision(action: .none, consumeEvent: consume)
         case .handsFreeEntering:
             state = .handsFree
-            return .none
+            return HotkeyDecision(action: .none, consumeEvent: consume)
         case .handsFreeStopCandidate:
             state = .idle
             lastQuickTapUpTime = nil
-            return .stopRecording
+            return HotkeyDecision(action: .stopRecording, consumeEvent: consume)
         case .handsFreeChord:
             state = .handsFree
-            return .none
+            return HotkeyDecision(action: .none, consumeEvent: consume)
         case .idle, .handsFree:
-            return .none
+            return HotkeyDecision(action: .none, consumeEvent: consume)
         }
     }
 
-    public mutating func otherKeyOrModifierPressed(at time: TimeInterval) -> HotkeyDecision {
-        suppressingRelease = false
-        return HotkeyDecision(action: chordAction(at: time), consumeEvent: false)
-    }
-
-    private mutating func chordAction(at time: TimeInterval) -> HotkeyAction {
+    public mutating func otherKeyOrModifierPressedDecision(at time: TimeInterval) -> HotkeyDecision {
         switch state {
         case .idle:
             lastQuickTapUpTime = nil
-            return .none
+            return HotkeyDecision(action: .none, consumeEvent: false)
         case .pttDown(let downTime):
             lastQuickTapUpTime = nil
             if time - downTime < maxTapDuration {
                 state = .chordIgnored
-                return .cancelQuickTap
+                return HotkeyDecision(action: .cancelQuickTap, consumeEvent: false)
             }
             state = .idle
-            return .stopRecording
+            return HotkeyDecision(action: .stopRecording, consumeEvent: false)
         case .handsFreeEntering:
             state = .handsFree
-            return .none
+            return HotkeyDecision(action: .none, consumeEvent: false)
         case .handsFreeStopCandidate:
             state = .handsFreeChord
-            return .none
+            return HotkeyDecision(action: .none, consumeEvent: false)
         case .chordIgnored, .handsFree, .handsFreeChord:
-            return .none
+            return HotkeyDecision(action: .none, consumeEvent: false)
         }
     }
 
     public mutating func reset() {
         state = .idle
         lastQuickTapUpTime = nil
-        suppressingRelease = false
+        suppressingCurrentRelease = false
     }
 }
