@@ -24,6 +24,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
     @Published var finderError: String?
 
     private var onboardingWindow: NSWindow?
+    private var suppressOnboardingCompletionOnClose = false
 
     private var appVersion: String {
         Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.1.0"
@@ -70,15 +71,40 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
         window.minSize = NSSize(width: 520, height: 440)
         window.maxSize = NSSize(width: 520, height: 440)
         window.isReleasedWhenClosed = false
-        window.center()
+        window.collectionBehavior.insert(.moveToActiveSpace)
         super.init(window: window)
         window.delegate = self
         window.contentViewController = NSHostingController(rootView: SettingsContentView(controller: self))
+        window.center()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
+    private func activateAndPresent(_ targetWindow: NSWindow) {
+        targetWindow.collectionBehavior.insert(.moveToActiveSpace)
+        NSApp.setActivationPolicy(.regular)
+        NSRunningApplication.current.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+        NSApp.activate(ignoringOtherApps: true)
+        targetWindow.orderFrontRegardless()
+        targetWindow.makeKeyAndOrderFront(nil)
+    }
+
+    private func restoreAccessoryPolicyIfNoWindowVisible() {
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if !(self.window?.isVisible ?? false) && !(self.onboardingWindow?.isVisible ?? false) {
+                NSApp.setActivationPolicy(.accessory)
+            }
+        }
+    }
+
     func show(tab: SettingsTab, setupStep: Int? = nil) {
+        if let existingOnboarding = onboardingWindow {
+            if tab == .setup {
+                suppressOnboardingCompletionOnClose = true
+            }
+            existingOnboarding.close()
+        }
         if let setupStep {
             self.setupStep = setupStep
             if setupStep == 3 { setupFocusToken &+= 1 }
@@ -87,8 +113,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
         if tab == .setup && self.setupStep == 3 {
             setupFocusToken &+= 1
         }
-        NSApp.activate(ignoringOtherApps: true)
-        window?.makeKeyAndOrderFront(nil)
+        if let window {
+            activateAndPresent(window)
+        }
     }
 
     func showOnboardingSheet() {
@@ -107,6 +134,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
             created.minSize = NSSize(width: 520, height: 440)
             created.maxSize = NSSize(width: 520, height: 440)
             created.isReleasedWhenClosed = false
+            created.collectionBehavior.insert(.moveToActiveSpace)
             created.delegate = self
             created.contentViewController = NSHostingController(
                 rootView: OnboardingFlowView(
@@ -124,8 +152,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
             onboardingWindow = created
             window = created
         }
-        NSApp.activate(ignoringOtherApps: true)
-        window.makeKeyAndOrderFront(nil)
+        activateAndPresent(window)
     }
 
     func finishOnboarding() {
@@ -135,8 +162,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
 
     func windowWillClose(_ notification: Notification) {
         if (notification.object as? NSWindow) === onboardingWindow {
-            defaults.set(true, forKey: "hasCompletedOnboarding")
+            if suppressOnboardingCompletionOnClose {
+                suppressOnboardingCompletionOnClose = false
+            } else {
+                defaults.set(true, forKey: "hasCompletedOnboarding")
+            }
+            onboardingWindow?.contentViewController = nil
+            onboardingWindow = nil
         }
+        restoreAccessoryPolicyIfNoWindowVisible()
     }
 
     func refresh(activeModelName: String, downloadingModelName: String?, downloadProgress: Double, downloadError: String?) {
@@ -699,7 +733,9 @@ private struct AutofocusTextView: NSViewRepresentable {
         coordinator.lastFocusToken = focusToken
         DispatchQueue.main.async { [weak textView] in
             guard let textView, let window = textView.window else { return }
+            NSRunningApplication.current.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
             NSApp.activate(ignoringOtherApps: true)
+            window.orderFrontRegardless()
             window.makeKeyAndOrderFront(nil)
             window.makeFirstResponder(textView)
         }

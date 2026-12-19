@@ -32,7 +32,7 @@ struct RageDictation {
         let delegate = AppDelegate()
         app.delegate = delegate
         app.setActivationPolicy(.accessory)
-        app.run()
+        withExtendedLifetime(delegate) { app.run() }
     }
 
     private static func transcribeFile(_ url: URL, stream: Bool) -> Int32 {
@@ -165,7 +165,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             installHotkey()
         }
         if !defaults.bool(forKey: "hasCompletedOnboarding") {
-            showOnboarding()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                self?.showOnboarding()
+            }
         }
     }
 
