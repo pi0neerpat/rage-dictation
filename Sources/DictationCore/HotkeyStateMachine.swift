@@ -62,6 +62,14 @@ public struct HotkeyStateMachine {
     }
 
     public mutating func rightCommandDownDecision(at now: TimeInterval) -> HotkeyDecision {
+        hotkeyDownDecision(at: now, consumePress: false)
+    }
+
+    public mutating func rightCommandUpDecision(at now: TimeInterval) -> HotkeyDecision {
+        hotkeyUpDecision(at: now)
+    }
+
+    public mutating func hotkeyDownDecision(at now: TimeInterval, consumePress: Bool = false) -> HotkeyDecision {
         switch state {
         case .idle:
             if let lastUp = lastQuickTapUpTime, now - lastUp <= doubleTapWindow {
@@ -72,8 +80,8 @@ public struct HotkeyStateMachine {
             }
             lastQuickTapUpTime = nil
             state = .pttDown(downTime: now)
-            suppressingCurrentRelease = false
-            return HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false)
+            suppressingCurrentRelease = consumePress
+            return HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: consumePress)
         case .handsFree:
             state = .handsFreeStopCandidate
             suppressingCurrentRelease = true
@@ -83,7 +91,7 @@ public struct HotkeyStateMachine {
         }
     }
 
-    public mutating func rightCommandUpDecision(at now: TimeInterval) -> HotkeyDecision {
+    public mutating func hotkeyUpDecision(at now: TimeInterval) -> HotkeyDecision {
         let consume = suppressingCurrentRelease
         suppressingCurrentRelease = false
         switch state {
@@ -91,10 +99,10 @@ public struct HotkeyStateMachine {
             state = .idle
             if now - downTime < maxTapDuration {
                 lastQuickTapUpTime = now
-                return HotkeyDecision(action: .cancelQuickTap, consumeEvent: false)
+                return HotkeyDecision(action: .cancelQuickTap, consumeEvent: consume)
             }
             lastQuickTapUpTime = nil
-            return HotkeyDecision(action: .stopRecording, consumeEvent: false)
+            return HotkeyDecision(action: .stopRecording, consumeEvent: consume)
         case .chordIgnored:
             state = .idle
             lastQuickTapUpTime = nil
