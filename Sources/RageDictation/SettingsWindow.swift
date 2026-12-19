@@ -83,10 +83,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
     private func activateAndPresent(_ targetWindow: NSWindow) {
         targetWindow.collectionBehavior.insert(.moveToActiveSpace)
         NSApp.setActivationPolicy(.regular)
-        NSRunningApplication.current.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
-        NSApp.activate(ignoringOtherApps: true)
         targetWindow.orderFrontRegardless()
-        targetWindow.makeKeyAndOrderFront(nil)
+        let bringToFront: @MainActor @Sendable () -> Void = { [weak targetWindow] in
+            guard let targetWindow else { return }
+            NSRunningApplication.current.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
+            NSApp.activate(ignoringOtherApps: true)
+            targetWindow.orderFrontRegardless()
+            targetWindow.makeKeyAndOrderFront(nil)
+        }
+        DispatchQueue.main.async(execute: bringToFront)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05, execute: bringToFront)
     }
 
     private func restoreAccessoryPolicyIfNoWindowVisible() {

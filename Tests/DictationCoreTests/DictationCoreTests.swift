@@ -296,48 +296,48 @@ final class DictationCoreTests: XCTestCase {
     func testHotkeyStateMachinePTTHoldAndQuickTapCancel() {
         var sm = HotkeyStateMachine()
         XCTAssertEqual(sm.maxTapDuration, 0.30)
-        XCTAssertEqual(sm.rightCommandDown(at: 1.0), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
+        XCTAssertEqual(sm.rightCommandDown(at: 1.0), .startRecording(handsFree: false))
         XCTAssertFalse(sm.isHandsFree)
-        XCTAssertEqual(sm.rightCommandUp(at: 1.5), HotkeyDecision(action: .stopRecording, consumeEvent: false))
+        XCTAssertEqual(sm.rightCommandUp(at: 1.5), .stopRecording)
 
-        XCTAssertEqual(sm.rightCommandDown(at: 2.0), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
-        XCTAssertEqual(sm.rightCommandUp(at: 2.1), HotkeyDecision(action: .cancelQuickTap, consumeEvent: false))
+        XCTAssertEqual(sm.rightCommandDown(at: 2.0), .startRecording(handsFree: false))
+        XCTAssertEqual(sm.rightCommandUp(at: 2.1), .cancelQuickTap)
         XCTAssertFalse(sm.isHandsFree)
     }
 
     func testHotkeyStateMachineDoubleTapHandsFreeAndSoloStop() {
         var sm = HotkeyStateMachine()
         // Tap 1
-        XCTAssertEqual(sm.rightCommandDown(at: 10.00), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
-        XCTAssertEqual(sm.rightCommandUp(at: 10.10), HotkeyDecision(action: .cancelQuickTap, consumeEvent: false))
+        XCTAssertEqual(sm.rightCommandDown(at: 10.00), .startRecording(handsFree: false))
+        XCTAssertEqual(sm.rightCommandUp(at: 10.10), .cancelQuickTap)
         // Tap 2 within 0.40s window enters hands-free
-        XCTAssertEqual(sm.rightCommandDown(at: 10.25), HotkeyDecision(action: .startRecording(handsFree: true), consumeEvent: true))
+        XCTAssertEqual(sm.rightCommandDown(at: 10.25), .startRecording(handsFree: true))
         XCTAssertTrue(sm.isHandsFree)
-        XCTAssertEqual(sm.rightCommandUp(at: 10.35), HotkeyDecision(action: .none, consumeEvent: true))
+        XCTAssertEqual(sm.rightCommandUp(at: 10.35), .none)
         XCTAssertTrue(sm.isHandsFree)
 
         // Solo tap stops hands-free
-        XCTAssertEqual(sm.rightCommandDown(at: 20.00), HotkeyDecision(action: .none, consumeEvent: true))
+        XCTAssertEqual(sm.rightCommandDown(at: 20.00), .none)
         XCTAssertTrue(sm.isHandsFree)
-        XCTAssertEqual(sm.rightCommandUp(at: 20.12), HotkeyDecision(action: .stopRecording, consumeEvent: true))
+        XCTAssertEqual(sm.rightCommandUp(at: 20.12), .stopRecording)
         XCTAssertFalse(sm.isHandsFree)
     }
 
     func testHotkeyStateMachineIgnoresTypingAndChordsInHandsFree() {
         var sm = HotkeyStateMachine()
-        XCTAssertEqual(sm.rightCommandDown(at: 1.00), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
-        XCTAssertEqual(sm.rightCommandUp(at: 1.10), HotkeyDecision(action: .cancelQuickTap, consumeEvent: false))
-        XCTAssertEqual(sm.rightCommandDown(at: 1.25), HotkeyDecision(action: .startRecording(handsFree: true), consumeEvent: true))
-        XCTAssertEqual(sm.rightCommandUp(at: 1.35), HotkeyDecision(action: .none, consumeEvent: true))
+        XCTAssertEqual(sm.rightCommandDown(at: 1.00), .startRecording(handsFree: false))
+        XCTAssertEqual(sm.rightCommandUp(at: 1.10), .cancelQuickTap)
+        XCTAssertEqual(sm.rightCommandDown(at: 1.25), .startRecording(handsFree: true))
+        XCTAssertEqual(sm.rightCommandUp(at: 1.35), .none)
 
         // Normal typing & other modifiers do not stop hands-free
-        XCTAssertEqual(sm.otherKeyOrModifierPressed(at: 1.50), HotkeyDecision(action: .none, consumeEvent: false))
+        XCTAssertEqual(sm.otherKeyOrModifierPressed(at: 1.50), .none)
         XCTAssertTrue(sm.isHandsFree)
 
         // Right-Cmd + C chord does not stop hands-free
-        XCTAssertEqual(sm.rightCommandDown(at: 2.00), HotkeyDecision(action: .none, consumeEvent: true))
-        XCTAssertEqual(sm.otherKeyOrModifierPressed(at: 2.05), HotkeyDecision(action: .none, consumeEvent: false))
-        XCTAssertEqual(sm.rightCommandUp(at: 2.15), HotkeyDecision(action: .none, consumeEvent: false))
+        XCTAssertEqual(sm.rightCommandDown(at: 2.00), .none)
+        XCTAssertEqual(sm.otherKeyOrModifierPressed(at: 2.05), .none)
+        XCTAssertEqual(sm.rightCommandUp(at: 2.15), .none)
         XCTAssertTrue(sm.isHandsFree)
 
         // Reset clears hands-free cleanly
@@ -345,46 +345,38 @@ final class DictationCoreTests: XCTestCase {
         XCTAssertFalse(sm.isHandsFree)
     }
 
-    func testHotkeyStateMachineSuppressesSlightlySlowSecondTapWithoutEnteringHandsFree() {
-        var sm = HotkeyStateMachine()
-        XCTAssertEqual(sm.rightCommandDown(at: 1.00), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
-        XCTAssertEqual(sm.rightCommandUp(at: 1.10), HotkeyDecision(action: .cancelQuickTap, consumeEvent: false))
-        XCTAssertEqual(sm.rightCommandDown(at: 1.65), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: true))
-        XCTAssertFalse(sm.isHandsFree)
-        XCTAssertEqual(sm.rightCommandUp(at: 1.75), HotkeyDecision(action: .cancelQuickTap, consumeEvent: true))
-        XCTAssertFalse(sm.isHandsFree)
-    }
-
     func testHotkeyStateMachineSlowTapsAndKeyBetweenTapsDoNotTriggerHandsFree() {
         var sm = HotkeyStateMachine()
-        XCTAssertEqual(sm.rightCommandDown(at: 1.00), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
-        XCTAssertEqual(sm.rightCommandUp(at: 1.10), HotkeyDecision(action: .cancelQuickTap, consumeEvent: false))
-        XCTAssertEqual(sm.rightCommandDown(at: 1.95), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
-        XCTAssertEqual(sm.rightCommandUp(at: 2.45), HotkeyDecision(action: .stopRecording, consumeEvent: false))
+        // Slow second tap (> 0.40s) stays normal PTT
+        XCTAssertEqual(sm.rightCommandDown(at: 1.00), .startRecording(handsFree: false))
+        XCTAssertEqual(sm.rightCommandUp(at: 1.10), .cancelQuickTap)
+        XCTAssertEqual(sm.rightCommandDown(at: 1.60), .startRecording(handsFree: false))
+        XCTAssertFalse(sm.isHandsFree)
+        XCTAssertEqual(sm.rightCommandUp(at: 2.10), .stopRecording)
 
         // Key press between quick taps resets double-tap window
-        XCTAssertEqual(sm.rightCommandDown(at: 3.00), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
-        XCTAssertEqual(sm.rightCommandUp(at: 3.10), HotkeyDecision(action: .cancelQuickTap, consumeEvent: false))
-        XCTAssertEqual(sm.otherKeyOrModifierPressed(at: 3.15), HotkeyDecision(action: .none, consumeEvent: false))
-        XCTAssertEqual(sm.rightCommandDown(at: 3.20), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
+        XCTAssertEqual(sm.rightCommandDown(at: 3.00), .startRecording(handsFree: false))
+        XCTAssertEqual(sm.rightCommandUp(at: 3.10), .cancelQuickTap)
+        XCTAssertEqual(sm.otherKeyOrModifierPressed(at: 3.15), .none)
+        XCTAssertEqual(sm.rightCommandDown(at: 3.20), .startRecording(handsFree: false))
         XCTAssertFalse(sm.isHandsFree)
-        XCTAssertEqual(sm.rightCommandUp(at: 3.25), HotkeyDecision(action: .cancelQuickTap, consumeEvent: false))
+        XCTAssertEqual(sm.rightCommandUp(at: 3.25), .cancelQuickTap)
 
         // Short Right-Cmd + key chord (< maxTapDuration) cancels quick tap and ignores release
-        XCTAssertEqual(sm.rightCommandDown(at: 5.00), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
-        XCTAssertEqual(sm.otherKeyOrModifierPressed(at: 5.08), HotkeyDecision(action: .cancelQuickTap, consumeEvent: false))
-        XCTAssertEqual(sm.rightCommandUp(at: 5.15), HotkeyDecision(action: .none, consumeEvent: false))
+        XCTAssertEqual(sm.rightCommandDown(at: 5.00), .startRecording(handsFree: false))
+        XCTAssertEqual(sm.otherKeyOrModifierPressed(at: 5.08), .cancelQuickTap)
+        XCTAssertEqual(sm.rightCommandUp(at: 5.15), .none)
         XCTAssertFalse(sm.isHandsFree)
 
         // Long PTT hold (>= maxTapDuration) + accidental key press finishes recording instead of cancelling
-        XCTAssertEqual(sm.rightCommandDown(at: 10.00), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
-        XCTAssertEqual(sm.otherKeyOrModifierPressed(at: 11.50), HotkeyDecision(action: .stopRecording, consumeEvent: false))
-        XCTAssertEqual(sm.rightCommandUp(at: 11.60), HotkeyDecision(action: .none, consumeEvent: false))
+        XCTAssertEqual(sm.rightCommandDown(at: 10.00), .startRecording(handsFree: false))
+        XCTAssertEqual(sm.otherKeyOrModifierPressed(at: 11.50), .stopRecording)
+        XCTAssertEqual(sm.rightCommandUp(at: 11.60), .none)
         XCTAssertFalse(sm.isHandsFree)
         // Does not falsely trigger hands-free on next tap
-        XCTAssertEqual(sm.rightCommandDown(at: 11.70), HotkeyDecision(action: .startRecording(handsFree: false), consumeEvent: false))
+        XCTAssertEqual(sm.rightCommandDown(at: 11.70), .startRecording(handsFree: false))
         XCTAssertFalse(sm.isHandsFree)
-        XCTAssertEqual(sm.rightCommandUp(at: 12.20), HotkeyDecision(action: .stopRecording, consumeEvent: false))
+        XCTAssertEqual(sm.rightCommandUp(at: 12.20), .stopRecording)
     }
 
     func testUnicodeTyperSyntheticEventTagIsNonZero() {

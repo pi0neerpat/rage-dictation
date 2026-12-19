@@ -163,13 +163,16 @@ if [[ -e $old_app || -L $old_app ]]; then
     exit 1
   fi
 fi
+if [[ -e "/Applications/Rage Dictation.app" ]]; then
+  echo "Warning: /Applications/Rage Dictation.app exists alongside $app (duplicate bundle ID)." >&2
+fi
 if [[ -e $app || -L $app ]]; then
   bundle_id=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$app/Contents/Info.plist" 2>/dev/null || true)
   if [[ -L $app || ( $bundle_id != com.pi0neerpat.rage-dictation && $bundle_id != com.patrickgallagher.ragedictation.app ) ]]; then
     echo "Move the existing $app before installing." >&2
     exit 1
   fi
-  if pgrep -f 'RageDictation[.]app/Contents/MacOS/RageDictation' >/dev/null; then
+  if pgrep -f 'Rage ?Dictation[.]app/Contents/MacOS/RageDictation' >/dev/null; then
     echo 'Quit Rage Dictation before installing the update.' >&2
     exit 1
   fi

@@ -106,10 +106,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }()
     private var item: NSStatusItem!
     private let statusMenu = NSMenu()
-    private var hotkey: Any?
-    private var eventTap: CFMachPort?
-    private var eventTapSource: CFRunLoopSource?
-    private var hotkeyUpgradeTimer: Timer?
+    private var monitors: [Any] = []
     private var audioQueue: AudioQueueRef?
     private let callbackQueue = DispatchQueue(label: "rage-dictation.capture")
     private let streamQueue = DispatchQueue(label: "rage-dictation.transcription")
@@ -164,7 +161,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !CommandLine.arguments.contains("--no-hotkey") {
             installHotkey()
         }
-        if !defaults.bool(forKey: "hasCompletedOnboarding") {
+        if CommandLine.arguments.contains("--onboarding") || !defaults.bool(forKey: "hasCompletedOnboarding") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
                 self?.showOnboarding()
             }
@@ -211,9 +208,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(errItem)
             menu.addItem(.separator())
         }
-        let stream = NSMenuItem(title: "Streaming", action: #selector(toggleStreaming), keyEquivalent: "")
-        stream.state = streaming ? .on : .off
-        menu.addItem(stream)
         menu.addItem(NSMenuItem(title: "Model", action: nil, keyEquivalent: ""))
         let selectedModel = model
         let activeDownload = downloader.activeModelName
@@ -245,6 +239,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(errItem)
         }
         menu.addItem(NSMenuItem(title: "Last: \(defaults.string(forKey: "last") ?? "—")", action: nil, keyEquivalent: ""))
+        let stream = NSMenuItem(title: "Streaming", action: #selector(toggleStreaming), keyEquivalent: "")
+        stream.state = streaming ? .on : .off
+        menu.addItem(stream)
         let login = NSMenuItem(title: "Open at Login", action: #selector(toggleLogin), keyEquivalent: "")
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(login)
@@ -288,7 +285,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             download: { [weak self] in self?.startModelDownload($0) },
             cancel: { [weak self] in self?.cancelModelDownload() },
             delete: { [weak self] in self?.deleteLocalModel($0) },
-            onPermissionsUpdated: { [weak self] in self?.upgradeHotkeyIfPossible() }
+            onPermissionsUpdated: { [weak self] in self?.refreshMenu() }
         )
         settingsWindowController = controller
         return controller
@@ -412,107 +409,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func quit() { NSApp.terminate(nil) }
 
     private func installHotkey() {
-        guard !installEventTap() else { return }
-        installFallbackHotkeyMonitor()
-        hotkeyUpgradeTimer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in
-            self?.upgradeHotkeyIfPossible()
+        let mask: NSEvent.EventTypeMask = [.flagsChanged, .keyDown, .keyUp]
+        if let global = NSEvent.addGlobalMonitorForEvents(matching: mask, handler: { [weak self] event in
+            self?.handleHotkey(event)
+        }) {
+            monitors.append(global)
+        }
+        if let local = NSEvent.addLocalMonitorForEvents(matching: mask, handler: { [weak self] event in
+            self?.handleHotkey(event)
+            return event
+        }) {
+            monitors.append(local)
         }
     }
 
-    private func upgradeHotkeyIfPossible() {
-        guard eventTap == nil, AXIsProcessTrusted(), installEventTap() else { return }
-        hotkeyUpgradeTimer?.invalidate()
-        hotkeyUpgradeTimer = nil
-        if let hotkey { NSEvent.removeMonitor(hotkey); self.hotkey = nil }
-        refreshMenu()
-    }
-
-    private func installEventTap() -> Bool {
-        let mask = (1 << CGEventType.flagsChanged.rawValue)
-            | (1 << CGEventType.keyDown.rawValue)
-            | (1 << CGEventType.keyUp.rawValue)
-        for location: CGEventTapLocation in [.cghidEventTap, .cgSessionEventTap] {
-            guard let tap = CGEvent.tapCreate(tap: location, place: .headInsertEventTap,
-                                              options: .defaultTap, eventsOfInterest: CGEventMask(mask),
-                                              callback: { _, type, event, refcon in
-                                                  guard let refcon else { return Unmanaged.passUnretained(event) }
-                                                  let app = Unmanaged<AppDelegate>.fromOpaque(refcon).takeUnretainedValue()
-                                                  return app.handleHotkeyEventTap(type: type, event: event)
-                                              }, userInfo: Unmanaged.passUnretained(self).toOpaque()) else { continue }
-            guard let source = CFMachPortCreateRunLoopSource(kCFAllocatorDefault, tap, 0) else {
-                CFMachPortInvalidate(tap)
-                continue
-            }
-            eventTap = tap
-            eventTapSource = source
-            CFRunLoopAddSource(CFRunLoopGetMain(), source, .commonModes)
-            CGEvent.tapEnable(tap: tap, enable: true)
-            return true
+    private func handleHotkey(_ event: NSEvent) {
+        if event.cgEvent?.getIntegerValueField(.eventSourceUserData) == UnicodeTyper.syntheticEventTag {
+            return
         }
-        return false
-    }
-
-    private func installFallbackHotkeyMonitor() {
-        hotkey = NSEvent.addGlobalMonitorForEvents(matching: [.flagsChanged, .keyDown, .keyUp]) { [weak self] event in
-            guard let self, let cgEvent = event.cgEvent,
-                  cgEvent.getIntegerValueField(.eventSourceUserData) != UnicodeTyper.syntheticEventTag else { return }
-            self.handleHotkeyEvent(type: event.type, keyCode: Int(event.keyCode),
-                                   flags: cgEvent.flags, timestamp: event.timestamp)
-        }
-    }
-
-    private func handleHotkeyEventTap(type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
-        if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let eventTap { CGEvent.tapEnable(tap: eventTap, enable: true) }
-            return Unmanaged.passUnretained(event)
-        }
-        guard event.getIntegerValueField(.eventSourceUserData) != UnicodeTyper.syntheticEventTag else {
-            return Unmanaged.passUnretained(event)
-        }
-        let eventType: NSEvent.EventType
-        switch type {
-        case .flagsChanged: eventType = .flagsChanged
-        case .keyDown: eventType = .keyDown
-        case .keyUp: eventType = .keyUp
-        default: return Unmanaged.passUnretained(event)
-        }
-        let decision = handleHotkeyEvent(type: eventType, keyCode: Int(event.getIntegerValueField(.keyboardEventKeycode)),
-                                         flags: event.flags, timestamp: Double(event.timestamp) / 1_000_000_000)
-        return decision.consumeEvent ? nil : Unmanaged.passUnretained(event)
-    }
-
-    @discardableResult
-    private func handleHotkeyEvent(type: NSEvent.EventType, keyCode: Int, flags: CGEventFlags,
-                                   timestamp: TimeInterval) -> HotkeyDecision {
-        let rightCommandHeld = flags.rawValue & rightCommandDeviceMask != 0
-        let hasNoOtherModifiers = flags.rawValue & leftCommandDeviceMask == 0
-            && flags.intersection([.maskControl, .maskAlternate, .maskShift, .maskSecondaryFn]).isEmpty
-        let decision: HotkeyDecision
-        if type == .flagsChanged && keyCode == 54 {
-            if !rightCommandHeld {
-                decision = hotkeyState.rightCommandUp(at: timestamp)
-            } else if hasNoOtherModifiers {
-                decision = hotkeyState.rightCommandDown(at: timestamp)
-            } else {
-                decision = hotkeyState.otherKeyOrModifierPressed(at: timestamp)
-            }
-        } else if type == .keyDown || type == .flagsChanged {
-            decision = hotkeyState.otherKeyOrModifierPressed(at: timestamp)
+        let action: HotkeyAction
+        if event.type == .flagsChanged && event.keyCode == 54 {
+            let raw = UInt64(event.modifierFlags.rawValue)
+            let rightCommand = (raw & rightCommandDeviceMask) != 0
+            let otherModifiers = event.modifierFlags.intersection([.shift, .control, .option]).isEmpty
+                && (raw & leftCommandDeviceMask) == 0
+            action = (rightCommand && otherModifiers)
+                ? hotkeyState.rightCommandDown(at: event.timestamp)
+                : hotkeyState.rightCommandUp(at: event.timestamp)
+        } else if event.type == .keyDown || event.type == .flagsChanged {
+            action = hotkeyState.otherKeyOrModifierPressed(at: event.timestamp)
         } else {
-            return HotkeyDecision(action: .none, consumeEvent: false)
+            return
         }
-        if decision.action != .none {
-            DispatchQueue.main.async { [weak self] in self?.handleHotkeyAction(decision.action) }
-        }
-        return decision
+        handleHotkeyAction(action)
     }
 
     private func stopHotkeyMonitoring() {
-        hotkeyUpgradeTimer?.invalidate()
-        hotkeyUpgradeTimer = nil
-        if let hotkey { NSEvent.removeMonitor(hotkey); self.hotkey = nil }
-        if let eventTap { CGEvent.tapEnable(tap: eventTap, enable: false); CFMachPortInvalidate(eventTap); self.eventTap = nil }
-        if let eventTapSource { CFRunLoopRemoveSource(CFRunLoopGetMain(), eventTapSource, .commonModes); self.eventTapSource = nil }
+        monitors.forEach(NSEvent.removeMonitor)
+        monitors.removeAll()
     }
 
     private func handleHotkeyAction(_ action: HotkeyAction) {
