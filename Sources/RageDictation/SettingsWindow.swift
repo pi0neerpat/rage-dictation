@@ -12,8 +12,9 @@ enum SettingsTab: Hashable {
 }
 
 private enum Layout {
-    static let settingsSize = NSSize(width: 600, height: 490)
-    static let onboardingSize = NSSize(width: 580, height: 480)
+    static let settingsSize = NSSize(width: 620, height: 600)
+    static let settingsMinSize = NSSize(width: 580, height: 540)
+    static let onboardingSize = NSSize(width: 580, height: 540)
     static let groupCornerRadius: CGFloat = 10
     static let borderOpacity: Double = 0.65
 }
@@ -86,13 +87,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
 
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: Layout.settingsSize),
-            styleMask: [.titled, .closable],
+            styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
             defer: false
         )
         window.title = "Rage Dictation"
-        window.contentMinSize = Layout.settingsSize
-        window.contentMaxSize = Layout.settingsSize
+        window.contentMinSize = Layout.settingsMinSize
         window.isReleasedWhenClosed = false
         window.collectionBehavior.insert(.moveToActiveSpace)
         super.init(window: window)
