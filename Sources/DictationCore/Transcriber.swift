@@ -47,17 +47,90 @@ public enum Transcriber {
         return executables.server != nil || executables.cli != nil
     }
 
+    public static func engineStatus(for engine: SpeechEngine, stateDirectory: URL) -> EngineStatus {
+        switch engine {
+        case .whisperCpp:
+            let hasExecutable = hasLocalExecutable(stateDirectory: stateDirectory)
+            let modelsDir = stateDirectory.appendingPathComponent("models", isDirectory: true)
+            let entries = (try? FileManager.default.contentsOfDirectory(atPath: modelsDir.path)) ?? []
+            let hasModel = entries.contains { $0.hasSuffix(".bin") && ModelCatalog.isInstalled(name: $0, modelsDir: modelsDir) }
+            let summary: String
+            switch (hasExecutable, hasModel) {
+            case (true, true): summary = "whisper.cpp and a local model are ready."
+            case (true, false): summary = "Download a whisper.cpp model."
+            case (false, true): summary = "Install a whisper.cpp executable."
+            case (false, false): summary = "Install a whisper.cpp executable and download a model."
+            }
+            return EngineStatus(isAvailable: hasExecutable, isReady: hasExecutable && hasModel, summary: summary)
+        case .parakeet:
+            return ParakeetEngine.status()
+        case .speechAnalyzer:
+            return SpeechAnalyzerEngine.status()
+        }
+    }
+
+    public static func stopAllEngines() {
+        stopLocalServer()
+        ParakeetEngine.unload()
+    }
+
+    public static func prepareEngine(_ engine: SpeechEngine, model: String, stateDirectory: URL,
+                                     completion: @escaping @Sendable (Result<Void, Error>) -> Void) {
+        switch engine {
+        case .whisperCpp:
+            DispatchQueue.global(qos: .userInitiated).async {
+                let modelsDir = stateDirectory.appendingPathComponent("models", isDirectory: true)
+                guard ModelCatalog.isInstalled(name: model, modelsDir: modelsDir) else {
+                    completion(.failure(TranscriptionError.missingModel(ModelCatalog.modelPath(name: model, modelsDir: modelsDir).path)))
+                    return
+                }
+                guard hasLocalExecutable(stateDirectory: stateDirectory) else {
+                    completion(.failure(TranscriptionError.missingExecutable("whisper-cli or whisper-server")))
+                    return
+                }
+                prewarmLocalServer(model: model, stateDirectory: stateDirectory)
+                completion(.success(()))
+            }
+        case .parakeet:
+            ParakeetEngine.prepare(completion: completion)
+        case .speechAnalyzer:
+            SpeechAnalyzerEngine.prepare(completion: completion)
+        }
+    }
+
     public static func transcribe(samples: [Float], sampleRate: Int, model: String,
-                                  stateDirectory: URL) throws -> (text: String, elapsed: TimeInterval) {
+                                  stateDirectory: URL, engine: SpeechEngine = .whisperCpp) throws -> (text: String, elapsed: TimeInterval) {
         let stats = audioStats(samples: samples)
         if samples.isEmpty || (stats.rmsDBFS < -52.0 && stats.peakDBFS < -38.0) {
             return ("", 0)
         }
-        let wav = FileManager.default.temporaryDirectory.appendingPathComponent("rage-dictation-\(UUID().uuidString).wav")
-        defer { try? FileManager.default.removeItem(at: wav) }
-        try writeWAV(samples: samples, sampleRate: sampleRate, to: wav)
-        return try local(wav: wav, samples: samples, sampleRate: sampleRate, model: model,
-                         stateDirectory: stateDirectory, audioRMSdBFS: stats.rmsDBFS)
+        switch engine {
+        case .parakeet:
+            // shortcut: Parakeet runs batch transcription per take (non-streaming); upgrade to FluidAudio Parakeet EOU if live streaming is needed.
+            return try ParakeetEngine.transcribe(samples: samples, sampleRate: sampleRate)
+        case .whisperCpp, .speechAnalyzer:
+            let wav = FileManager.default.temporaryDirectory.appendingPathComponent("rage-dictation-\(UUID().uuidString).wav")
+            defer { try? FileManager.default.removeItem(at: wav) }
+            try writeWAV(samples: samples, sampleRate: sampleRate, to: wav)
+            if engine == .speechAnalyzer {
+                // shortcut: SpeechAnalyzer runs per-take via WAV file input; upgrade to live AnalyzerInput buffer stream if incremental streaming is needed.
+                return try SpeechAnalyzerEngine.transcribe(wavURL: wav)
+            }
+            return try local(wav: wav, samples: samples, sampleRate: sampleRate, model: model,
+                             stateDirectory: stateDirectory, audioRMSdBFS: stats.rmsDBFS)
+        }
+    }
+
+    static func waitForEngine<T>(_ operation: @escaping @Sendable () async throws -> T) throws -> T {
+        let semaphore = DispatchSemaphore(value: 0)
+        var result: Result<T, Error>!
+        Task.detached {
+            do { result = .success(try await operation()) }
+            catch { result = .failure(error) }
+            semaphore.signal()
+        }
+        semaphore.wait()
+        return try result.get()
     }
 
     private static func local(wav: URL, samples: [Float], sampleRate: Int, model: String,
@@ -241,17 +314,24 @@ public enum Transcriber {
         return try result.get()
     }
 
-    private static func writeWAV(samples: [Float], sampleRate: Int, to url: URL) throws {
+    public static func resampleTo16k(samples: [Float], sampleRate: Int) throws -> [Float] {
         guard sampleRate > 0, !samples.isEmpty else { throw TranscriptionError.invalidAudio }
+        if sampleRate == 16_000 { return samples }
         let outputCount = max(1, Int((Double(samples.count) * 16_000 / Double(sampleRate)).rounded()))
-        var pcm = Data(capacity: outputCount * 2)
-        for index in 0..<outputCount {
+        return (0..<outputCount).map { index in
             let position = Double(index) * Double(sampleRate) / 16_000
             let left = min(Int(position), samples.count - 1)
             let right = min(left + 1, samples.count - 1)
             let fraction = Float(position - Double(left))
-            let interpolated = samples[left] * (1 - fraction) + samples[right] * fraction
-            let value = interpolated.isFinite ? max(-1, min(1, interpolated)) : 0
+            return samples[left] * (1 - fraction) + samples[right] * fraction
+        }
+    }
+
+    private static func writeWAV(samples: [Float], sampleRate: Int, to url: URL) throws {
+        let samples16k = try resampleTo16k(samples: samples, sampleRate: sampleRate)
+        var pcm = Data(capacity: samples16k.count * 2)
+        for sample in samples16k {
+            let value = sample.isFinite ? max(-1, min(1, sample)) : 0
             var sample = Int16(value * 32767).littleEndian
             withUnsafeBytes(of: &sample) { pcm.append(contentsOf: $0) }
         }
@@ -392,6 +472,7 @@ private extension Data {
 public enum TranscriptionError: LocalizedError {
     case invalidModel(String), missingModel(String), missingExecutable(String), processFailed(Int)
     case localServerResponse, invalidAudio
+    case engineUnavailable(String)
 
     public var errorDescription: String? {
         switch self {
@@ -401,6 +482,7 @@ public enum TranscriptionError: LocalizedError {
         case .processFailed(let status): return "whisper-cli exited with status \(status)"
         case .localServerResponse: return "Invalid response from local whisper-server"
         case .invalidAudio: return "Audio must contain samples and have a valid sample rate"
+        case .engineUnavailable(let reason): return reason
         }
     }
 }

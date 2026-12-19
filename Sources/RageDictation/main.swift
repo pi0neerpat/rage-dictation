@@ -8,9 +8,6 @@ import Accelerate
 import AVFoundation
 import ApplicationServices
 
-private let rightCommandDeviceMask: UInt64 = 0x10
-private let leftCommandDeviceMask: UInt64 = 0x08
-
 private let stateDirectory = URL(fileURLWithPath: ProcessInfo.processInfo.environment["DICTATE_DIR"] ??
     FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".local/share/rage-dictation").path, isDirectory: true)
 
@@ -20,12 +17,23 @@ struct RageDictation {
         signal(SIGPIPE, SIG_IGN)
         if CommandLine.arguments.contains("--transcribe") {
             guard CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--transcribe" else {
-                fputs("Usage: RageDictation --transcribe audio.wav [--stream] [--model name]\n", stderr)
+                fputs("Usage: RageDictation --transcribe audio.wav [--stream] [--model name] [--engine whisper|parakeet|speechanalyzer]\n", stderr)
                 exit(2)
             }
+            let engine: SpeechEngine
+            if CommandLine.arguments.contains("--engine") {
+                guard let raw = value("--engine"), let selected = SpeechEngine.parseCLI(raw) else {
+                    fputs("Rage Dictation: --engine requires whisper, parakeet, or speechanalyzer\n", stderr)
+                    exit(2)
+                }
+                engine = selected
+            } else {
+                engine = .default
+            }
             let status = transcribeFile(URL(fileURLWithPath: CommandLine.arguments[2]),
-                                        stream: CommandLine.arguments.contains("--stream"))
-            Transcriber.stopLocalServer()
+                                        stream: engine.supportsStreaming && CommandLine.arguments.contains("--stream"),
+                                        engine: engine)
+            Transcriber.stopAllEngines()
             exit(status)
         }
         let app = NSApplication.shared
@@ -35,7 +43,7 @@ struct RageDictation {
         withExtendedLifetime(delegate) { app.run() }
     }
 
-    private static func transcribeFile(_ url: URL, stream: Bool) -> Int32 {
+    private static func transcribeFile(_ url: URL, stream: Bool, engine: SpeechEngine) -> Int32 {
         do {
             let model = value("--model") ?? ModelCatalog.defaultModelName
             let source = try AVAudioFile(forReading: url)
@@ -75,12 +83,12 @@ struct RageDictation {
                 segmenter.flush(frame: samples.count, now: Double(samples.count) / format.sampleRate)
                 let text = try segmentRanges.map { start, end in
                     try Transcriber.transcribe(samples: Array(samples[start..<end]), sampleRate: Int(format.sampleRate),
-                                               model: model, stateDirectory: stateDirectory).text
+                                               model: model, stateDirectory: stateDirectory, engine: engine).text
                 }.filter { !$0.isEmpty }.joined(separator: " ")
                 print(text)
             } else {
                 print(try Transcriber.transcribe(samples: samples, sampleRate: Int(format.sampleRate),
-                                                model: model, stateDirectory: stateDirectory).text)
+                                                model: model, stateDirectory: stateDirectory, engine: engine).text)
             }
             return 0
         } catch {
@@ -132,8 +140,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var isHandsFree = false
     private var activeTakeID: UInt64 = 0
     private var hotkeyState = HotkeyStateMachine()
+    private lazy var hotkeyBinding = HotkeyBinding.load(from: defaults)
+    private var isRecordingHotkey = false
     private var takeModel = ModelCatalog.defaultModelName
     private var takeStreaming = true
+    private var takeEngine: SpeechEngine = .whisperCpp
     private let downloader = ModelDownloader()
     private var modelMenuItems: [String: NSMenuItem] = [:]
     private var downloadError: String?
@@ -148,6 +159,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     private var model: String { localModel }
     private var streaming: Bool { defaults.object(forKey: "streaming") as? Bool ?? true }
+
+    private var copyToClipboard: Bool { defaults.bool(forKey: "copyToClipboard") }
+    private var speechEngine: SpeechEngine { SpeechEngine.load(from: defaults) }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -176,7 +190,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         downloader.cancel()
         stopHotkeyMonitoring()
         DispatchQueue.global(qos: .userInitiated).async {
-            Transcriber.stopLocalServer()
+            Transcriber.stopAllEngines()
             DispatchQueue.main.async { sender.reply(toApplicationShouldTerminate: true) }
         }
         return .terminateLater
@@ -212,40 +226,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(errItem)
             menu.addItem(.separator())
         }
-        menu.addItem(NSMenuItem(title: "Model", action: nil, keyEquivalent: ""))
-        let selectedModel = model
-        let activeDownload = downloader.activeModelName
-        let activeProgress = downloader.activeProgress
-        for entry in ModelCatalog.availableLocalModels(modelsDir: modelsDirectory) {
-            let installed = ModelCatalog.isInstalled(name: entry.name, modelsDir: modelsDirectory)
-            let title: String
-            let enabled: Bool
-            if activeDownload == entry.name {
-                title = "\(entry.displayName) — Downloading \(Int((activeProgress * 100).rounded()))%"
-                enabled = false
-            } else if installed {
-                title = entry.sizeLabel == "Local" ? entry.displayName : "\(entry.displayName) (\(entry.sizeLabel))"
-                enabled = true
-            } else {
-                title = "\(entry.displayName) — Download (\(entry.sizeLabel))"
-                enabled = activeDownload == nil
+        let engine = speechEngine
+        if engine == .whisperCpp {
+            menu.addItem(NSMenuItem(title: "Model", action: nil, keyEquivalent: ""))
+            let selectedModel = model
+            let activeDownload = downloader.activeModelName
+            let activeProgress = downloader.activeProgress
+            for entry in ModelCatalog.availableLocalModels(modelsDir: modelsDirectory) {
+                let installed = ModelCatalog.isInstalled(name: entry.name, modelsDir: modelsDirectory)
+                let title: String
+                let enabled: Bool
+                if activeDownload == entry.name {
+                    title = "\(entry.displayName) — Downloading \(Int((activeProgress * 100).rounded()))%"
+                    enabled = false
+                } else if installed {
+                    title = entry.sizeLabel == "Local" ? entry.displayName : "\(entry.displayName) (\(entry.sizeLabel))"
+                    enabled = true
+                } else {
+                    title = "\(entry.displayName) — Download (\(entry.sizeLabel))"
+                    enabled = activeDownload == nil
+                }
+                let option = NSMenuItem(title: title, action: #selector(selectModel(_:)), keyEquivalent: "")
+                option.representedObject = entry.name
+                option.state = (installed && selectedModel == entry.name) ? .on : .off
+                option.isEnabled = enabled
+                menu.addItem(option)
+                modelMenuItems[entry.name] = option
             }
-            let option = NSMenuItem(title: title, action: #selector(selectModel(_:)), keyEquivalent: "")
-            option.representedObject = entry.name
-            option.state = (installed && selectedModel == entry.name) ? .on : .off
-            option.isEnabled = enabled
-            menu.addItem(option)
-            modelMenuItems[entry.name] = option
-        }
-        if let downloadError {
-            let errItem = NSMenuItem(title: downloadError, action: nil, keyEquivalent: "")
-            errItem.isEnabled = false
-            menu.addItem(errItem)
+            if let downloadError {
+                let errItem = NSMenuItem(title: downloadError, action: nil, keyEquivalent: "")
+                errItem.isEnabled = false
+                menu.addItem(errItem)
+            }
+        } else {
+            let header = NSMenuItem(title: "Engine: \(engine.shortName)", action: nil, keyEquivalent: "")
+            header.isEnabled = false
+            menu.addItem(header)
         }
         menu.addItem(NSMenuItem(title: "Last: \(defaults.string(forKey: "last") ?? "—")", action: nil, keyEquivalent: ""))
-        let stream = NSMenuItem(title: "Streaming", action: #selector(toggleStreaming), keyEquivalent: "")
-        stream.state = streaming ? .on : .off
+        let stream = NSMenuItem(title: "Streaming", action: engine.supportsStreaming ? #selector(toggleStreaming) : nil, keyEquivalent: "")
+        stream.state = engine.supportsStreaming && streaming ? .on : .off
+        stream.isEnabled = engine.supportsStreaming
         menu.addItem(stream)
+        let clipboard = NSMenuItem(title: "Copy to Clipboard", action: #selector(toggleCopyToClipboard), keyEquivalent: "")
+        clipboard.state = copyToClipboard ? .on : .off
+        menu.addItem(clipboard)
         let login = NSMenuItem(title: "Open at Login", action: #selector(toggleLogin), keyEquivalent: "")
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(login)
@@ -263,7 +288,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func updateStatusButton() {
         guard let button = item?.button else { return }
-        button.toolTip = isHandsFree ? "Rage Dictation — Hands-Free Listening (tap Right ⌘ to stop)" : "Rage Dictation"
+        button.toolTip = isHandsFree ? "Rage Dictation — Hands-Free Listening (tap \(hotkeyBinding.displayName) to stop)" : "Rage Dictation"
         button.contentTintColor = isHandsFree ? NSColor.systemGreen : nil
     }
 
@@ -273,8 +298,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     @objc private func toggleStreaming() { defaults.set(!streaming, forKey: "streaming"); refreshMenu() }
 
+    @objc private func toggleCopyToClipboard() {
+        defaults.set(!copyToClipboard, forKey: "copyToClipboard")
+        refreshMenu()
+    }
+
+    @MainActor
+    private func updateHotkeyBinding(_ binding: HotkeyBinding) {
+        hotkeyState.reset()
+        endRecording()
+        hotkeyBinding = binding
+        binding.save(to: defaults)
+        refreshModelControls()
+    }
+
+    @MainActor
+    private func selectSpeechEngine(_ engine: SpeechEngine) {
+        engine.save(to: defaults)
+        if engine != .whisperCpp { Transcriber.stopLocalServer() }
+        if engine != .parakeet { ParakeetEngine.unload() }
+        refreshModelControls()
+    }
+
     @MainActor @objc private func openSettings() {
-        let tab: SettingsTab = defaults.bool(forKey: "hasCompletedOnboarding") ? .models : .setup
+        let tab: SettingsTab = defaults.bool(forKey: "hasCompletedOnboarding") ? .general : .setup
         showSettings(tab)
     }
 
@@ -289,7 +336,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             download: { [weak self] in self?.startModelDownload($0) },
             cancel: { [weak self] in self?.cancelModelDownload() },
             delete: { [weak self] in self?.deleteLocalModel($0) },
-            onPermissionsUpdated: { [weak self] in self?.onPermissionsUpdated() }
+            onPermissionsUpdated: { [weak self] in self?.onPermissionsUpdated() },
+            selectEngine: { [weak self] in self?.selectSpeechEngine($0) },
+            setHotkey: { [weak self] in self?.updateHotkeyBinding($0) },
+            setRecordingHotkey: { [weak self] isRecording in
+                guard let self else { return }
+                self.isRecordingHotkey = isRecording
+                if isRecording {
+                    self.hotkeyState.reset()
+                    self.endRecording()
+                }
+            }
         )
         settingsWindowController = controller
         return controller
@@ -315,7 +372,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             activeModelName: localModel,
             downloadingModelName: downloader.activeModelName,
             downloadProgress: downloader.activeProgress,
-            downloadError: downloadError
+            downloadError: downloadError,
+            hotkeyBinding: hotkeyBinding,
+            speechEngine: speechEngine
         )
     }
 
@@ -478,24 +537,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return Unmanaged.passUnretained(event)
         }
-        if event.getIntegerValueField(.eventSourceUserData) == UnicodeTyper.syntheticEventTag {
+        if isRecordingHotkey || event.getIntegerValueField(.eventSourceUserData) == UnicodeTyper.syntheticEventTag {
             return Unmanaged.passUnretained(event)
         }
+        let match = hotkeyBinding.matchEvent(
+            isFlagsChanged: type == .flagsChanged,
+            isKeyDown: type == .keyDown,
+            isKeyUp: type == .keyUp,
+            isAutoRepeat: event.getIntegerValueField(.keyboardEventAutorepeat) != 0,
+            keyCode: UInt16(event.getIntegerValueField(.keyboardEventKeycode)),
+            rawModifierFlags: event.flags.rawValue
+        )
         let now = ProcessInfo.processInfo.systemUptime
         let decision: HotkeyDecision
-        if type == .flagsChanged && event.getIntegerValueField(.keyboardEventKeycode) == 54 {
-            let flags = event.flags
-            let raw = flags.rawValue
-            let rightCommand = (raw & rightCommandDeviceMask) != 0
-            // Ignore maskSecondaryFn so globe/fn state doesn't break Right ⌘ detection.
-            let noOtherModifiers = flags.intersection([.maskShift, .maskControl, .maskAlternate]).isEmpty
-                && (raw & leftCommandDeviceMask) == 0
-            decision = (rightCommand && noOtherModifiers)
-                ? hotkeyState.rightCommandDownDecision(at: now)
-                : hotkeyState.rightCommandUpDecision(at: now)
-        } else if type == .keyDown || type == .flagsChanged {
+        switch match {
+        case .hotkeyDown:
+            decision = hotkeyState.hotkeyDownDecision(at: now, consumePress: !hotkeyBinding.isModifierOnly)
+        case .hotkeyUp:
+            decision = hotkeyState.hotkeyUpDecision(at: now)
+        case .hotkeyRepeat:
+            return nil
+        case .otherKeyOrModifier:
             decision = hotkeyState.otherKeyOrModifierPressedDecision(at: now)
-        } else {
+        case .ignore:
             return Unmanaged.passUnretained(event)
         }
         if decision.action != .none {
@@ -546,22 +610,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func handleHotkey(_ event: NSEvent) {
-        if event.cgEvent?.getIntegerValueField(.eventSourceUserData) == UnicodeTyper.syntheticEventTag {
+        if isRecordingHotkey || event.cgEvent?.getIntegerValueField(.eventSourceUserData) == UnicodeTyper.syntheticEventTag {
             return
         }
+        let match = hotkeyBinding.matchEvent(
+            isFlagsChanged: event.type == .flagsChanged,
+            isKeyDown: event.type == .keyDown,
+            isKeyUp: event.type == .keyUp,
+            isAutoRepeat: event.type == .keyDown && event.isARepeat,
+            keyCode: event.keyCode,
+            rawModifierFlags: UInt64(event.modifierFlags.rawValue)
+        )
         let now = ProcessInfo.processInfo.systemUptime
         let decision: HotkeyDecision
-        if event.type == .flagsChanged && event.keyCode == 54 {
-            let raw = UInt64(event.modifierFlags.rawValue)
-            let rightCommand = (raw & rightCommandDeviceMask) != 0
-            let noOtherModifiers = event.modifierFlags.intersection([.shift, .control, .option]).isEmpty
-                && (raw & leftCommandDeviceMask) == 0
-            decision = (rightCommand && noOtherModifiers)
-                ? hotkeyState.rightCommandDownDecision(at: now)
-                : hotkeyState.rightCommandUpDecision(at: now)
-        } else if event.type == .keyDown || event.type == .flagsChanged {
+        switch match {
+        case .hotkeyDown:
+            decision = hotkeyState.hotkeyDownDecision(at: now, consumePress: !hotkeyBinding.isModifierOnly)
+        case .hotkeyUp:
+            decision = hotkeyState.hotkeyUpDecision(at: now)
+        case .hotkeyRepeat:
+            return
+        case .otherKeyOrModifier:
             decision = hotkeyState.otherKeyOrModifierPressedDecision(at: now)
-        } else {
+        case .ignore:
             return
         }
         handleHotkeyAction(decision.action)
@@ -601,7 +672,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         isRecording = true
         isHandsFree = handsFree
         takeModel = model
-        takeStreaming = handsFree ? true : streaming
+        takeEngine = speechEngine
+        takeStreaming = takeEngine.supportsStreaming && (handsFree || streaming)
         captureLock.lock()
         samples.removeAll(keepingCapacity: true)
         sampleBaseFrame = 0
@@ -733,6 +805,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let rate = captureSampleRate
         let streamingEnabled = takeStreaming
         let modelForTake = takeModel
+        let engineForTake = takeEngine
         segmenter = nil
         samples.removeAll(keepingCapacity: true)
         sampleBaseFrame = 0
@@ -754,7 +827,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } else {
             DispatchQueue.global(qos: .userInitiated).async {
                 do {
-                    let result = try Transcriber.transcribe(samples: audio, sampleRate: rate, model: modelForTake, stateDirectory: stateDirectory)
+                    let result = try Transcriber.transcribe(samples: audio, sampleRate: rate, model: modelForTake, stateDirectory: stateDirectory, engine: engineForTake)
                     DispatchQueue.main.async {
                         guard self.activeTakeID == takeID else { return }
                         self.defaults.set(String(format: "%.1f s", result.elapsed), forKey: "last")
@@ -785,9 +858,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         sampleBaseFrame += upper
         let rate = captureSampleRate
         let modelForTake = takeModel
+        let engineForTake = takeEngine
         streamQueue.async {
             do {
-                let result = try Transcriber.transcribe(samples: audio, sampleRate: rate, model: modelForTake, stateDirectory: stateDirectory)
+                let result = try Transcriber.transcribe(samples: audio, sampleRate: rate, model: modelForTake, stateDirectory: stateDirectory, engine: engineForTake)
                 guard !result.text.isEmpty else { return }
                 DispatchQueue.main.async {
                     guard self.activeTakeID == takeID else { return }
@@ -815,7 +889,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func copyTake(_ text: String) {
-        guard !text.isEmpty else { return }
+        guard copyToClipboard, !text.isEmpty else { return }
         let pasteboard = NSPasteboard.general
         pasteboard.clearContents()
         pasteboard.setString(text, forType: .string)

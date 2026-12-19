@@ -5,6 +5,7 @@ import DictationCore
 import SwiftUI
 
 enum SettingsTab: Hashable {
+    case general
     case setup
     case models
     case about
@@ -23,13 +24,19 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
     @Published var downloadingModelName: String?
     @Published var downloadProgress = 0.0
     @Published var downloadError: String?
-    @Published var selectedTab: SettingsTab = .models
+    @Published var selectedTab: SettingsTab = .general
+    @Published var hotkeyBinding: HotkeyBinding = .default
+    @Published var speechEngine: SpeechEngine = .default
+    @Published private(set) var isPreparingEngine = false
+    @Published private(set) var enginePrepareError: String?
+    @Published private(set) var isRecordingShortcut = false
     @Published var setupStep = 1
     @Published var setupFocusToken = 0
     @Published var updateResult: UpdateCheckResult?
     @Published var isCheckingForUpdates = false
     @Published var finderError: String?
 
+    private var shortcutMonitor: Any?
     private var onboardingWindow: NSWindow?
     private var suppressOnboardingCompletionOnClose = false
 
@@ -48,6 +55,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
     let cancel: () -> Void
     let delete: (String) -> Void
     let onPermissionsUpdated: () -> Void
+    let selectEngine: (SpeechEngine) -> Void
+    let setHotkey: (HotkeyBinding) -> Void
+    let setRecordingHotkey: (Bool) -> Void
 
     init(
         stateDirectory: URL,
@@ -57,7 +67,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
         download: @escaping (WhisperModel) -> Void,
         cancel: @escaping () -> Void,
         delete: @escaping (String) -> Void,
-        onPermissionsUpdated: @escaping () -> Void
+        onPermissionsUpdated: @escaping () -> Void,
+        selectEngine: @escaping (SpeechEngine) -> Void,
+        setHotkey: @escaping (HotkeyBinding) -> Void,
+        setRecordingHotkey: @escaping (Bool) -> Void
     ) {
         self.stateDirectory = stateDirectory
         self.modelsDir = modelsDir
@@ -67,6 +80,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
         self.cancel = cancel
         self.delete = delete
         self.onPermissionsUpdated = onPermissionsUpdated
+        self.selectEngine = selectEngine
+        self.setHotkey = setHotkey
+        self.setRecordingHotkey = setRecordingHotkey
 
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: Layout.settingsSize),
@@ -158,9 +174,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
                     controller: self,
                     isStandalone: true,
                     onDone: { [weak self] in self?.finishOnboarding() },
-                    onOpenModels: { [weak self] in
+                    onOpenEngineSettings: { [weak self] tab in
                         self?.finishOnboarding()
-                        self?.show(tab: .models)
+                        self?.show(tab: tab)
                     }
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -181,6 +197,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
     }
 
     func windowWillClose(_ notification: Notification) {
+        stopRecordingShortcut()
         if (notification.object as? NSWindow) === onboardingWindow {
             if suppressOnboardingCompletionOnClose {
                 suppressOnboardingCompletionOnClose = false
@@ -193,11 +210,68 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
         restoreAccessoryPolicyIfNoWindowVisible()
     }
 
-    func refresh(activeModelName: String, downloadingModelName: String?, downloadProgress: Double, downloadError: String?) {
+    func refresh(
+        activeModelName: String,
+        downloadingModelName: String?,
+        downloadProgress: Double,
+        downloadError: String?,
+        hotkeyBinding: HotkeyBinding,
+        speechEngine: SpeechEngine
+    ) {
         self.activeModelName = activeModelName
         self.downloadingModelName = downloadingModelName
         self.downloadProgress = downloadProgress
         self.downloadError = downloadError
+        self.hotkeyBinding = hotkeyBinding
+        if self.speechEngine != speechEngine {
+            enginePrepareError = nil
+            self.speechEngine = speechEngine
+        }
+    }
+
+    var engineStatus: EngineStatus {
+        Transcriber.engineStatus(for: speechEngine, stateDirectory: stateDirectory)
+    }
+
+    func prepareSelectedEngine() {
+        guard !isPreparingEngine else { return }
+        isPreparingEngine = true
+        enginePrepareError = nil
+        Transcriber.prepareEngine(speechEngine, model: activeModelName, stateDirectory: stateDirectory) { [weak self] result in
+            DispatchQueue.main.async {
+                self?.isPreparingEngine = false
+                if case .failure(let error) = result {
+                    self?.enginePrepareError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    func startRecordingShortcut() {
+        guard shortcutMonitor == nil else { return }
+        shortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
+            guard let self, event.window === self.window,
+                  event.cgEvent?.getIntegerValueField(.eventSourceUserData) != UnicodeTyper.syntheticEventTag else {
+                return event
+            }
+            guard !event.isARepeat else { return nil }
+            let modifiers = HotkeyModifiers.fromRawModifierFlags(UInt64(event.modifierFlags.rawValue))
+            if event.keyCode != 53 || !modifiers.isEmpty {
+                self.setHotkey(.custom(keyCode: event.keyCode, modifiers: modifiers))
+            }
+            self.stopRecordingShortcut()
+            return nil
+        }
+        guard shortcutMonitor != nil else { return }
+        isRecordingShortcut = true
+        setRecordingHotkey(true)
+    }
+
+    func stopRecordingShortcut() {
+        if let shortcutMonitor { NSEvent.removeMonitor(shortcutMonitor) }
+        shortcutMonitor = nil
+        isRecordingShortcut = false
+        setRecordingHotkey(false)
     }
 
     func hasReadyLocalSetup() -> (hasModel: Bool, hasExecutable: Bool) {
@@ -284,6 +358,10 @@ private struct SettingsContentView: View {
 
     var body: some View {
         TabView(selection: tabSelection) {
+            generalTab
+                .tabItem { Text("General") }
+                .tag(SettingsTab.general)
+
             OnboardingFlowView(
                 controller: controller,
                 isStandalone: false,
@@ -294,7 +372,7 @@ private struct SettingsContentView: View {
                         savedConfirmation = false
                     }
                 },
-                onOpenModels: { controller.selectedTab = .models },
+                onOpenEngineSettings: { controller.selectedTab = $0 },
                 showSavedBadge: savedConfirmation
             )
             .tabItem { Text("Setup") }
@@ -321,6 +399,98 @@ private struct SettingsContentView: View {
         } message: {
             Text("\(modelToDelete?.displayName ?? "This model") will be removed from this Mac.")
         }
+    }
+
+    private var generalTab: some View {
+        let status = controller.engineStatus
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("General")
+                        .font(.system(size: 18, weight: .semibold))
+                    Text("Choose how to start and transcribe dictation.")
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.secondary)
+                }
+
+                InsetGroupContainer {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Text("Dictation Hotkey").font(.headline)
+                            Spacer()
+                            KeycapBadge(controller.hotkeyBinding.displayName)
+                            if !controller.hotkeyBinding.isDefault {
+                                Button("Reset") { controller.setHotkey(.default) }
+                                    .disabled(controller.isRecordingShortcut)
+                            }
+                        }
+                        Picker("Preset Key", selection: Binding(
+                            get: { controller.hotkeyBinding },
+                            set: { controller.setHotkey($0) }
+                        )) {
+                            ForEach(HotkeyPreset.allCases, id: \.self) { preset in
+                                Text(preset.displayName).tag(HotkeyBinding.preset(preset))
+                            }
+                            if !controller.hotkeyBinding.isModifierOnly {
+                                Text("Custom").tag(controller.hotkeyBinding)
+                            }
+                        }
+                        .disabled(controller.isRecordingShortcut)
+                        Button(controller.isRecordingShortcut ? "Press a key… (Esc to cancel)" : "Record Shortcut…") {
+                            if controller.isRecordingShortcut {
+                                controller.stopRecordingShortcut()
+                            } else {
+                                controller.startRecordingShortcut()
+                            }
+                        }
+                        Text("Hold to talk, or double-tap for hands-free dictation.")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(14)
+                }
+
+                InsetGroupContainer {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Speech Engine").font(.headline)
+                        Picker("Engine", selection: Binding(
+                            get: { controller.speechEngine },
+                            set: { controller.selectEngine($0) }
+                        )) {
+                            ForEach(SpeechEngine.allCases, id: \.self) { engine in
+                                Text(engine.displayName).tag(engine)
+                            }
+                        }
+                        .disabled(controller.isPreparingEngine)
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(status.isReady ? Color.green : status.isAvailable ? Color.orange : Color.secondary)
+                                .frame(width: 7, height: 7)
+                            Text(status.summary)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            if controller.isPreparingEngine {
+                                ProgressView().controlSize(.small)
+                            } else if controller.speechEngine == .whisperCpp {
+                                Button("Manage Models") { controller.selectedTab = .models }
+                            } else if status.isAvailable && (!status.isReady || controller.speechEngine == .speechAnalyzer) {
+                                Button("Download / Prepare", action: controller.prepareSelectedEngine)
+                            }
+                        }
+                        if let error = controller.enginePrepareError {
+                            Text(error)
+                                .font(.caption)
+                                .foregroundStyle(.red)
+                        }
+                    }
+                    .padding(14)
+                }
+            }
+            .padding(.horizontal, 22)
+            .padding(.vertical, 16)
+        }
+        .onDisappear { controller.stopRecordingShortcut() }
     }
 
     private var modelsTab: some View {
@@ -577,7 +747,7 @@ private struct OnboardingFlowView: View {
     @ObservedObject var controller: SettingsWindowController
     let isStandalone: Bool
     let onDone: () -> Void
-    let onOpenModels: () -> Void
+    let onOpenEngineSettings: (SettingsTab) -> Void
     var showSavedBadge = false
 
     @State private var micStatus: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .audio)
@@ -690,13 +860,13 @@ private struct OnboardingFlowView: View {
             .padding(.bottom, 16)
 
             InsetGroupContainer {
-                featureRow(icon: "mic.fill", title: "Push-to-Talk", detail: "Hold Right ⌘ to record, release to transcribe.")
+                featureRow(icon: "mic.fill", title: "Push-to-Talk", detail: "Hold \(controller.hotkeyBinding.displayName) to record, release to transcribe.")
                 Divider().padding(.leading, 44)
-                featureRow(icon: "waveform.circle.fill", title: "Hands-Free Double-Tap", detail: "Double-tap Right ⌘ to keep dictating; tap to stop.")
+                featureRow(icon: "waveform.circle.fill", title: "Hands-Free Double-Tap", detail: "Double-tap \(controller.hotkeyBinding.displayName) to keep dictating. Tap to stop.")
                 Divider().padding(.leading, 44)
-                featureRow(icon: "lock.shield.fill", title: "100% Local Whisper", detail: "Runs on your Mac with zero cloud uploads.")
+                featureRow(icon: "lock.shield.fill", title: "On-Device Transcription", detail: "Runs on your Mac with zero cloud uploads.")
                 Divider().padding(.leading, 44)
-                featureRow(icon: "text.cursor", title: "Streams into Any App", detail: "Types directly wherever your cursor is.")
+                featureRow(icon: "text.cursor", title: "Types into Any App", detail: "Types directly wherever your cursor is.")
             }
 
             Spacer(minLength: 0)
@@ -794,14 +964,23 @@ private struct OnboardingFlowView: View {
     }
 
     private var tryItStep: some View {
-        let ready = controller.hasReadyLocalSetup()
+        let usesWhisper = controller.speechEngine == .whisperCpp
+        let missingMessage: String?
+        if usesWhisper {
+            let ready = controller.hasReadyLocalSetup()
+            missingMessage = ready.hasModel && ready.hasExecutable
+                ? nil : missingSetupMessage(hasModel: ready.hasModel, hasExecutable: ready.hasExecutable)
+        } else {
+            let status = controller.engineStatus
+            missingMessage = status.isAvailable ? nil : status.summary
+        }
         return VStack(alignment: .leading, spacing: 10) {
             VStack(alignment: .leading, spacing: 6) {
                 Text("Try It Now")
                     .font(.system(size: 18, weight: .semibold))
                 HStack(spacing: 5) {
                     Text("Hold or double-tap")
-                    KeycapBadge("Right ⌘")
+                    KeycapBadge(controller.hotkeyBinding.displayName)
                     Text("and speak — your dictation will type right here:")
                 }
                 .font(.system(size: 13))
@@ -828,17 +1007,19 @@ private struct OnboardingFlowView: View {
             }
             .frame(minHeight: 165, maxHeight: .infinity)
 
-            if !ready.hasModel || !ready.hasExecutable {
+            if let missingMessage {
                 HStack(spacing: 8) {
                     Image(systemName: "exclamationmark.triangle.fill")
                         .font(.system(size: 12))
                         .foregroundColor(.orange)
-                    Text(missingSetupMessage(hasModel: ready.hasModel, hasExecutable: ready.hasExecutable))
+                    Text(missingMessage)
                         .font(.system(size: 11.5))
                         .foregroundColor(.secondary)
                         .lineLimit(2)
                     Spacer(minLength: 8)
-                    Button("Open Models", action: onOpenModels)
+                    Button(usesWhisper ? "Open Models" : "Open General") {
+                        onOpenEngineSettings(usesWhisper ? .models : .general)
+                    }
                         .buttonStyle(.bordered)
                         .controlSize(.small)
                 }

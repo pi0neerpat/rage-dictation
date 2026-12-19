@@ -21,7 +21,7 @@
     <key>CFBundleVersion</key>
     <string>2</string>
     <key>LSMinimumSystemVersion</key>
-    <string>13.0</string>
+    <string>14.0</string>
     <key>LSUIElement</key>
     <true/>
     <key>NSAppTransportSecurity</key>
@@ -30,6 +30,8 @@
         <true/>
     </dict>
     <key>NSMicrophoneUsageDescription</key>
-    <string>Rage Dictation records your voice while you hold Right Command.</string>
+    <string>Rage Dictation records your voice while you use your dictation hotkey.</string>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Rage Dictation uses on-device speech recognition when Apple SpeechAnalyzer is selected.</string>
 </dict>
 </plist>
