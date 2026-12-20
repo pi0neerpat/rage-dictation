@@ -113,6 +113,6 @@ final class HotkeyAndEngineTests: XCTestCase {
             XCTAssertEqual(SpeechEngine.parseCLI(engine.cliName), engine)
         }
         XCTAssertNil(SpeechEngine.parseCLI("unknown"))
-        XCTAssertEqual(SpeechEngine.allCases.filter(\.supportsStreaming), [.whisperCpp])
+        XCTAssertEqual(SpeechEngine.allCases.filter(\.supportsStreaming), [.whisperCpp, .speechAnalyzer])
     }
 }

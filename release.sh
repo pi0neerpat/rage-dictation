@@ -64,10 +64,17 @@ if [[ $arch == universal ]]; then
     x86_64_dir=$(swift build -c release --arch x86_64 --show-bin-path)
     lipo -create "$arm64_dir/RageDictation" "$x86_64_dir/RageDictation" -output "$work_dir/RageDictation"
     binary="$work_dir/RageDictation"
+    if [[ -x "$arm64_dir/RageDictationIM" && -x "$x86_64_dir/RageDictationIM" ]]; then
+        lipo -create "$arm64_dir/RageDictationIM" "$x86_64_dir/RageDictationIM" -output "$work_dir/RageDictationIM"
+        im_binary="$work_dir/RageDictationIM"
+    else
+        im_binary=
+    fi
 else
     swift build -c release
     bin_dir=$(swift build -c release --show-bin-path)
     binary="$bin_dir/RageDictation"
+    im_binary="$bin_dir/RageDictationIM"
 fi
 
 rm -rf "$APP_DIR"
@@ -87,6 +94,9 @@ xcrun actool Resources/Assets.xcassets \
     --output-partial-info-plist "$work_dir/asset-info.plist"
 cp docs/rage-menu-template.tiff "$contents/Resources/"
 cp "$binary" "$contents/MacOS/$bundle_executable"
+if [[ -n ${im_binary:-} && -x $im_binary ]]; then
+    cp "$im_binary" "$contents/MacOS/RageDictationIM"
+fi
 
 notarize() {
     xcrun notarytool submit "$1" --wait \

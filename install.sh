@@ -81,9 +81,13 @@ build_app() {
   local bundle=$build/RageDictation.app
   mkdir -p "$bundle/Contents/MacOS" "$bundle/Contents/Resources"
   swift build --package-path "$source_dir" -c release --product RageDictation
+  swift build --package-path "$source_dir" -c release --product RageDictationIM
   local bin
   bin=$(swift build --package-path "$source_dir" -c release --show-bin-path)
   cp "$bin/RageDictation" "$bundle/Contents/MacOS/"
+  if [[ -x "$bin/RageDictationIM" ]]; then
+    cp "$bin/RageDictationIM" "$bundle/Contents/MacOS/"
+  fi
   cp "$source_dir/Info.plist" "$bundle/Contents/"
   if [[ -d $source_dir/Resources/Assets.xcassets ]]; then
     xcrun actool --compile "$bundle/Contents/Resources" --platform macosx --minimum-deployment-target 13.0 --app-icon AppIcon --output-partial-info-plist "$build/assetcatalog_generated_info.plist" "$source_dir/Resources/Assets.xcassets" >/dev/null

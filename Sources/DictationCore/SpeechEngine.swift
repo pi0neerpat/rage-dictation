@@ -24,7 +24,8 @@ public enum SpeechEngine: String, CaseIterable, Codable, Equatable, Hashable, Se
         }
     }
 
-    public var supportsStreaming: Bool { self == .whisperCpp }
+    // shortcut: Parakeet stays batch-only until FluidAudio Parakeet EOU streaming is wired.
+    public var supportsStreaming: Bool { self == .whisperCpp || self == .speechAnalyzer }
     public var cliName: String { self == .whisperCpp ? "whisper" : rawValue }
 
     public static func parseCLI(_ raw: String) -> SpeechEngine? {

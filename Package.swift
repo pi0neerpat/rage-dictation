@@ -7,6 +7,7 @@ let package = Package(
     products: [
         .library(name: "DictationCore", targets: ["DictationCore"]),
         .executable(name: "RageDictation", targets: ["RageDictation"]),
+        .executable(name: "RageDictationIM", targets: ["RageDictationIM"]),
     ],
     dependencies: [
         .package(url: "https://github.com/FluidInference/FluidAudio.git", from: "0.18.7", traits: []),
@@ -23,6 +24,13 @@ let package = Package(
             name: "RageDictation",
             dependencies: ["DictationCore"],
             swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .executableTarget(
+            name: "RageDictationIM",
+            dependencies: ["DictationCore"],
+            path: "Sources/RageDictationIM",
+            swiftSettings: [.swiftLanguageMode(.v5)],
+            linkerSettings: [.linkedFramework("InputMethodKit")]
         ),
         .testTarget(
             name: "DictationCoreTests",

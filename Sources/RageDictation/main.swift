@@ -134,6 +134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var captureSampleRate = 48_000
     private let captureLock = NSLock()
     private var segmenter: Segmenter?
+    private var speechStreamSession: SpeechAnalyzerStreamingSession?
     private var panel: NSPanel?
     private var releasedAt: Date?
     private var isRecording = false
@@ -162,6 +163,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private var copyToClipboard: Bool { defaults.bool(forKey: "copyToClipboard") }
     private var speechEngine: SpeechEngine { SpeechEngine.load(from: defaults) }
+    private var textInsertionMode: TextInsertionMode { TextInsertionMode.load(from: defaults) }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -212,7 +214,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func populateMenu(_ menu: NSMenu) {
         menu.removeAllItems()
         modelMenuItems.removeAll(keepingCapacity: true)
-        if !AXIsProcessTrusted() {
+        if textInsertionMode == .accessibility && !AXIsProcessTrusted() {
             menu.addItem(NSMenuItem(title: "⚠️ Grant Accessibility to Type — Open Settings", action: #selector(openAccessibilitySettings), keyEquivalent: ""))
             menu.addItem(.separator())
         }
@@ -320,6 +322,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshModelControls()
     }
 
+    @MainActor
+    private func selectTextInsertionMode(_ mode: TextInsertionMode) {
+        mode.save(to: defaults)
+        refreshModelControls()
+    }
+
     @MainActor @objc private func openSettings() {
         let tab: SettingsTab = defaults.bool(forKey: "hasCompletedOnboarding") ? .general : .setup
         showSettings(tab)
@@ -338,6 +346,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             delete: { [weak self] in self?.deleteLocalModel($0) },
             onPermissionsUpdated: { [weak self] in self?.onPermissionsUpdated() },
             selectEngine: { [weak self] in self?.selectSpeechEngine($0) },
+            selectTextInsertionMode: { [weak self] in self?.selectTextInsertionMode($0) },
             setHotkey: { [weak self] in self?.updateHotkeyBinding($0) },
             setRecordingHotkey: { [weak self] isRecording in
                 guard let self else { return }
@@ -374,7 +383,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             downloadProgress: downloader.activeProgress,
             downloadError: downloadError,
             hotkeyBinding: hotkeyBinding,
-            speechEngine: speechEngine
+            speechEngine: speechEngine,
+            textInsertionMode: textInsertionMode
         )
     }
 
@@ -694,8 +704,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             waveLastLevelTime = nil
             waveNextScroll = 0
             waveHeights = Array(repeating: 2, count: 24)
-            segmenter = Segmenter(sampleRate: captureSampleRate) { [weak self] start, end, _ in
-                self?.submitSegment(start: start, end: end, takeID: takeID)
+            let useLiveSpeechAnalyzer = (takeEngine == .speechAnalyzer && takeStreaming)
+            let liveSession: SpeechAnalyzerStreamingSession?
+            if useLiveSpeechAnalyzer {
+                segmenter = nil
+                let session = SpeechAnalyzerStreamingSession()
+                speechStreamSession = session
+                liveSession = session
+                let sampleRate = Double(captureSampleRate)
+                Task { [weak self] in
+                    do {
+                        try await session.start(
+                            sampleRate: sampleRate,
+                            onVolatile: { text in
+                                DispatchQueue.main.async {
+                                    guard let self, self.activeTakeID == takeID else { return }
+                                    self.updateVolatileText(text)
+                                }
+                            },
+                            onFinal: { piece in
+                                DispatchQueue.main.async {
+                                    guard let self, self.activeTakeID == takeID else { return }
+                                    let trimmed = piece.trimmingCharacters(in: .whitespacesAndNewlines)
+                                    if !trimmed.isEmpty { self.transcript.append(trimmed) }
+                                    self.insertFinalText(piece)
+                                }
+                            }
+                        )
+                    } catch {
+                        self?.logMessage("speechAnalyzer live stream start failed error=\(error.localizedDescription)")
+                        DispatchQueue.main.async {
+                            guard let self, self.activeTakeID == takeID else { return }
+                            self.showError("Transcription failed", detail: error.localizedDescription)
+                        }
+                    }
+                }
+            } else {
+                speechStreamSession = nil
+                liveSession = nil
+                segmenter = Segmenter(sampleRate: captureSampleRate) { [weak self] start, end, _ in
+                    self?.submitSegment(start: start, end: end, takeID: takeID)
+                }
             }
             let streamingForTake = takeStreaming
             let status = AudioQueueNewInputWithDispatchQueue(&audioQueue, &format, 0, callbackQueue) { [weak self] queue, buffer, timestamp, _, _ in
@@ -706,17 +755,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 var rms: Float = 0
                 vDSP_rmsqv(data, 1, &rms, vDSP_Length(frames))
                 let level = rms > 0 ? 20 * log10(Double(rms)) : -120
-                self.captureLock.lock()
-                self.samples.append(contentsOf: UnsafeBufferPointer(start: data, count: frames))
-                let totalFrames = self.sampleBaseFrame + self.samples.count
                 let now = timestamp.pointee.mFlags.contains(.hostTimeValid) ? AVAudioTime.seconds(forHostTime: timestamp.pointee.mHostTime) : ProcessInfo.processInfo.systemUptime
-                self.segmenter?.feed(frame: totalFrames, level: level, now: now)
-                if streamingForTake {
-                    let maxRetained = self.captureSampleRate * 15
-                    if self.samples.count > maxRetained {
-                        let drop = self.samples.count - maxRetained
-                        self.samples.removeFirst(drop)
-                        self.sampleBaseFrame += drop
+                self.captureLock.lock()
+                if let liveSession {
+                    let chunk = Array(UnsafeBufferPointer(start: data, count: frames))
+                    self.sampleBaseFrame += frames
+                    liveSession.append(samples: chunk)
+                } else {
+                    self.samples.append(contentsOf: UnsafeBufferPointer(start: data, count: frames))
+                    let totalFrames = self.sampleBaseFrame + self.samples.count
+                    self.segmenter?.feed(frame: totalFrames, level: level, now: now)
+                    if streamingForTake {
+                        let maxRetained = self.captureSampleRate * 15
+                        if self.samples.count > maxRetained {
+                            let drop = self.samples.count - maxRetained
+                            self.samples.removeFirst(drop)
+                            self.sampleBaseFrame += drop
+                        }
                     }
                 }
                 let current = ProcessInfo.processInfo.systemUptime
@@ -764,10 +819,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.audioQueue = nil
         }
         captureLock.lock()
+        let liveSession = speechStreamSession
+        speechStreamSession = nil
         segmenter = nil
         samples.removeAll(keepingCapacity: true)
         sampleBaseFrame = 0
         captureLock.unlock()
+        if let liveSession {
+            Task { await liveSession.cancel() }
+        }
+        clearVolatileText()
         panel?.orderOut(nil)
         refreshMenu()
     }
@@ -799,6 +860,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self.audioQueue = nil
         }
         captureLock.lock()
+        let liveSession = speechStreamSession
+        speechStreamSession = nil
         let totalFrames = sampleBaseFrame + samples.count
         segmenter?.flush(frame: totalFrames, now: ProcessInfo.processInfo.systemUptime)
         let audio = takeStreaming ? [] : samples
@@ -811,9 +874,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         sampleBaseFrame = 0
         captureLock.unlock()
         refreshMenu()
-        guard totalFrames > 0 else { panel?.orderOut(nil); return }
+        guard totalFrames > 0 else {
+            if let liveSession { Task { await liveSession.cancel() } }
+            clearVolatileText()
+            panel?.orderOut(nil)
+            return
+        }
         showPanel("Transcribing…", handsFree: false)
-        if streamingEnabled {
+        if let liveSession {
+            Task { [weak self] in
+                do {
+                    let wholeTake = try await liveSession.finish()
+                    DispatchQueue.main.async {
+                        guard let self, self.activeTakeID == takeID else { return }
+                        self.clearVolatileText()
+                        let finalText = wholeTake.isEmpty ? self.transcript.joined(separator: " ") : wholeTake
+                        self.copyTake(finalText)
+                        self.defaults.set(String(format: "%.1f s", Date().timeIntervalSince(self.releasedAt ?? Date())), forKey: "last")
+                        self.panel?.orderOut(nil)
+                        self.refreshMenu()
+                    }
+                } catch {
+                    self?.logMessage("speechAnalyzer live stream finish failed error=\(error.localizedDescription)")
+                    DispatchQueue.main.async {
+                        guard let self, self.activeTakeID == takeID else { return }
+                        self.clearVolatileText()
+                        self.showError("Transcription failed", detail: error.localizedDescription)
+                        self.refreshMenu()
+                    }
+                }
+            }
+        } else if streamingEnabled {
             streamQueue.async {
                 DispatchQueue.main.async {
                     guard self.activeTakeID == takeID else { return }
@@ -832,7 +923,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         guard self.activeTakeID == takeID else { return }
                         self.defaults.set(String(format: "%.1f s", result.elapsed), forKey: "last")
                         self.transcript = result.text.isEmpty ? [] : [result.text]
-                        self.type(result.text)
+                        self.insertFinalText(result.text)
                         self.copyTake(result.text)
                         self.panel?.orderOut(nil)
                         self.refreshMenu()
@@ -867,7 +958,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     guard self.activeTakeID == takeID else { return }
                     let prefix = self.transcript.isEmpty ? "" : " "
                     self.transcript.append(result.text)
-                    self.type(prefix + result.text)
+                    self.insertFinalText(prefix + result.text)
                 }
             } catch {
                 self.logMessage("stream segment failed model=\(modelForTake) error=\(error.localizedDescription)")
@@ -877,6 +968,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
         }
+    }
+
+    private func insertFinalText(_ text: String) {
+        guard !text.isEmpty else { return }
+        if textInsertionMode == .inputMethod {
+            if let response = InputMethodIPC.send(.commit(text: text)), response.ok && response.activeClient {
+                return
+            }
+            if AXIsProcessTrusted() {
+                logMessage("IMK insert unavailable; falling back to Accessibility CGEvent typing")
+                UnicodeTyper.type(text)
+            } else {
+                logMessage("IMK insert skipped: Rage Dictation Input Method is not active in the focused text field")
+                refreshMenu()
+            }
+            return
+        }
+        type(text)
+    }
+
+    private func updateVolatileText(_ text: String) {
+        guard textInsertionMode == .inputMethod else { return }
+        let command: InputMethodCommand = text.isEmpty ? .clear : .marked(text: text)
+        _ = InputMethodIPC.send(command)
+    }
+
+    private func clearVolatileText() {
+        guard textInsertionMode == .inputMethod else { return }
+        _ = InputMethodIPC.send(.clear)
     }
 
     private func type(_ text: String) {

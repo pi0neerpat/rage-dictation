@@ -28,6 +28,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
     @Published var selectedTab: SettingsTab = .general
     @Published var hotkeyBinding: HotkeyBinding = .default
     @Published var speechEngine: SpeechEngine = .default
+    @Published var textInsertionMode: TextInsertionMode = .default
+    @Published private(set) var inputMethodStatus: InputMethodStatus = InputMethodInstaller.status()
+    @Published private(set) var inputMethodError: String?
     @Published private(set) var isPreparingEngine = false
     @Published private(set) var enginePrepareError: String?
     @Published private(set) var isRecordingShortcut = false
@@ -57,6 +60,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
     let delete: (String) -> Void
     let onPermissionsUpdated: () -> Void
     let selectEngine: (SpeechEngine) -> Void
+    let selectTextInsertionMode: (TextInsertionMode) -> Void
     let setHotkey: (HotkeyBinding) -> Void
     let setRecordingHotkey: (Bool) -> Void
 
@@ -70,6 +74,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
         delete: @escaping (String) -> Void,
         onPermissionsUpdated: @escaping () -> Void,
         selectEngine: @escaping (SpeechEngine) -> Void,
+        selectTextInsertionMode: @escaping (TextInsertionMode) -> Void,
         setHotkey: @escaping (HotkeyBinding) -> Void,
         setRecordingHotkey: @escaping (Bool) -> Void
     ) {
@@ -82,6 +87,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
         self.delete = delete
         self.onPermissionsUpdated = onPermissionsUpdated
         self.selectEngine = selectEngine
+        self.selectTextInsertionMode = selectTextInsertionMode
         self.setHotkey = setHotkey
         self.setRecordingHotkey = setRecordingHotkey
 
@@ -216,7 +222,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
         downloadProgress: Double,
         downloadError: String?,
         hotkeyBinding: HotkeyBinding,
-        speechEngine: SpeechEngine
+        speechEngine: SpeechEngine,
+        textInsertionMode: TextInsertionMode
     ) {
         self.activeModelName = activeModelName
         self.downloadingModelName = downloadingModelName
@@ -226,6 +233,42 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
         if self.speechEngine != speechEngine {
             enginePrepareError = nil
             self.speechEngine = speechEngine
+        }
+        self.textInsertionMode = textInsertionMode
+        refreshInputMethodStatus()
+    }
+
+    func refreshInputMethodStatus() {
+        inputMethodStatus = InputMethodInstaller.status()
+    }
+
+    func installInputMethod() {
+        inputMethodError = nil
+        guard let binary = InputMethodInstaller.locateBinary() else {
+            inputMethodError = InputMethodInstallerError.binaryNotFound.localizedDescription
+            refreshInputMethodStatus()
+            return
+        }
+        do {
+            try InputMethodInstaller.installAndRegister(binaryURL: binary)
+            _ = InputMethodInstaller.selectInputSource()
+        } catch {
+            inputMethodError = error.localizedDescription
+        }
+        refreshInputMethodStatus()
+    }
+
+    func selectInputMethodSource() {
+        inputMethodError = nil
+        if !InputMethodInstaller.selectInputSource() {
+            openKeyboardInputSourcesSettings()
+        }
+        refreshInputMethodStatus()
+    }
+
+    func openKeyboardInputSourcesSettings() {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension") {
+            NSWorkspace.shared.open(url)
         }
     }
 
@@ -482,6 +525,57 @@ private struct SettingsContentView: View {
                             Text(error)
                                 .font(.caption)
                                 .foregroundStyle(.red)
+                        }
+                    }
+                    .padding(14)
+                }
+
+                InsetGroupContainer {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("Text Insertion").font(.headline)
+                        Picker("Method", selection: Binding(
+                            get: { controller.textInsertionMode },
+                            set: { controller.selectTextInsertionMode($0) }
+                        )) {
+                            ForEach(TextInsertionMode.allCases, id: \.self) { mode in
+                                Text(mode.displayName).tag(mode)
+                            }
+                        }
+                        if controller.textInsertionMode == .inputMethod {
+                            let imStatus = controller.inputMethodStatus
+                            HStack(spacing: 6) {
+                                Circle()
+                                    .fill(imStatus.hasActiveClient ? Color.green : imStatus.isInstalled ? Color.orange : Color.secondary)
+                                    .frame(width: 7, height: 7)
+                                Text(imStatus.summary)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                Spacer()
+                                Button("Refresh", action: controller.refreshInputMethodStatus)
+                                    .controlSize(.small)
+                            }
+                            HStack(spacing: 8) {
+                                Button(imStatus.isInstalled ? "Reinstall & Register" : "Install & Register", action: controller.installInputMethod)
+                                    .controlSize(.small)
+                                if imStatus.isInstalled && !imStatus.isSelected {
+                                    Button("Select Input Source", action: controller.selectInputMethodSource)
+                                        .controlSize(.small)
+                                }
+                                Button("Open Keyboard Settings", action: controller.openKeyboardInputSourcesSettings)
+                                    .controlSize(.small)
+                            }
+                            if let imError = controller.inputMethodError {
+                                Text(imError)
+                                    .font(.caption)
+                                    .foregroundStyle(.red)
+                            }
+                            Text("Inserts text without Accessibility and previews live SpeechAnalyzer streaming underlined at the cursor. Solo Right ⌘ suppression still uses Accessibility/Input Monitoring, or use a custom shortcut.")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        } else {
+                            Text("Types directly into any app via CGEvent (requires Accessibility permission).")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
                         }
                     }
                     .padding(14)
