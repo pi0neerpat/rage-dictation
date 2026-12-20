@@ -486,17 +486,25 @@ public enum InputMethodInstaller {
             guard status == noErr else {
                 throw InputMethodInstallerError.registrationFailed(status)
             }
-            if let source = findInputSource() {
-                _ = TISEnableInputSource(source)
+            if let parent = findSource(id: bundleIdentifier) {
+                _ = TISEnableInputSource(parent)
+            }
+            if let mode = findSource(id: inputModeID) {
+                _ = TISEnableInputSource(mode)
             }
         }
     }
 
     @discardableResult
     public static func selectInputSource() -> Bool {
-        guard let source = findInputSource() else { return false }
-        _ = TISEnableInputSource(source)
-        return TISSelectInputSource(source) == noErr
+        if let parent = findSource(id: bundleIdentifier) {
+            _ = TISEnableInputSource(parent)
+        }
+        guard let mode = findSource(id: inputModeID) ?? findSource(id: bundleIdentifier) else {
+            return false
+        }
+        _ = TISEnableInputSource(mode)
+        return TISSelectInputSource(mode) == noErr
     }
 
     public static func status(
@@ -505,9 +513,12 @@ public enum InputMethodInstaller {
     ) -> InputMethodStatus {
         let binaryPath = installURL.appendingPathComponent("Contents/MacOS/\(executableName)").path
         let isInstalled = FileManager.default.isExecutableFile(atPath: binaryPath)
-        let source = findInputSource()
-        let isEnabled = source.map { boolProperty($0, key: kTISPropertyInputSourceIsEnabled) } ?? false
-        let isSelected = source.map { boolProperty($0, key: kTISPropertyInputSourceIsSelected) } ?? false
+        let parent = findSource(id: bundleIdentifier)
+        let mode = findSource(id: inputModeID)
+        let parentEnabled = parent.map { boolProperty($0, key: kTISPropertyInputSourceIsEnabled) } ?? false
+        let modeEnabled = mode.map { boolProperty($0, key: kTISPropertyInputSourceIsEnabled) } ?? false
+        let isEnabled = parent != nil ? (parentEnabled && modeEnabled) : modeEnabled
+        let isSelected = mode.map { boolProperty($0, key: kTISPropertyInputSourceIsSelected) } ?? false
         let ping = InputMethodIPC.send(.ping, socketPath: socketPath, timeoutMs: 40)
         let isConnected = ping?.ok == true
         let hasActiveClient = ping?.activeClient == true
@@ -522,7 +533,7 @@ public enum InputMethodInstaller {
         } else if isEnabled {
             summary = "Installed — select \"Rage Dictation\" in Keyboard → Input Sources."
         } else {
-            summary = "Installed — add \"Rage Dictation\" in Keyboard → Input Sources (English / Others)."
+            summary = "Installed — add \"Rage Dictation\" in Keyboard → Input Sources (log out & back in once if missing)."
         }
         return InputMethodStatus(
             isInstalled: isInstalled,
@@ -534,15 +545,12 @@ public enum InputMethodInstaller {
         )
     }
 
-    private static func findInputSource() -> TISInputSource? {
-        for id in [inputModeID, bundleIdentifier] {
-            let filter = [kTISPropertyInputSourceID as String: id] as CFDictionary
-            if let list = TISCreateInputSourceList(filter, true)?.takeRetainedValue() as? [TISInputSource],
-               let selectable = list.first(where: { boolProperty($0, key: kTISPropertyInputSourceIsSelectCapable) }) {
-                return selectable
-            }
+    private static func findSource(id: String) -> TISInputSource? {
+        let filter = [kTISPropertyInputSourceID as String: id] as CFDictionary
+        guard let list = TISCreateInputSourceList(filter, true)?.takeRetainedValue() as? [TISInputSource] else {
+            return nil
         }
-        return nil
+        return list.first
     }
 
     private static func boolProperty(_ source: TISInputSource, key: CFString) -> Bool {

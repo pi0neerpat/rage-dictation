@@ -569,7 +569,7 @@ private struct SettingsContentView: View {
                                     .font(.caption)
                                     .foregroundStyle(.red)
                             }
-                            Text("Typing and Right ⌘ (while in a text field) work with zero Accessibility once \"Rage Dictation\" is added and selected in System Settings → Keyboard → Input Sources → Edit → + → English / Others.")
+                            Text("Typing and Right ⌘ (while in a text field) work with zero Accessibility once \"Rage Dictation\" is added in System Settings → Keyboard → Input Sources → Edit → + → English. macOS caches Input Methods per login session, so log out and back in once after first install if it doesn't appear yet.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         } else {
