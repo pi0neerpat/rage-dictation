@@ -569,7 +569,7 @@ private struct SettingsContentView: View {
                                     .font(.caption)
                                     .foregroundStyle(.red)
                             }
-                            Text("Inserts text without Accessibility and previews live SpeechAnalyzer streaming underlined at the cursor. Solo Right ⌘ suppression still uses Accessibility/Input Monitoring, or use a custom shortcut.")
+                            Text("Typing and Right ⌘ (while in a text field) work with zero Accessibility once \"Rage Dictation\" is added and selected in System Settings → Keyboard → Input Sources → Edit → + → English / Others.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         } else {

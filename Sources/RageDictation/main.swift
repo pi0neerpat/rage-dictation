@@ -118,6 +118,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var eventTap: CFMachPort?
     private var eventTapSource: CFRunLoopSource?
     private var eventTapUpgradeTimer: Timer?
+    private var imHotkeyObserver: NSObjectProtocol?
     private var hotkeyEnabled = false
     private var audioQueue: AudioQueueRef?
     private let callbackQueue = DispatchQueue(label: "rage-dictation.capture")
@@ -493,6 +494,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func installHotkey() {
         hotkeyEnabled = true
+        installIMHotkeyObserver()
         if installEventTap() {
             stopFallbackMonitors()
             stopEventTapUpgradeTimer()
@@ -500,6 +502,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         installFallbackMonitors()
         startEventTapUpgradeTimer()
+    }
+
+    private func installIMHotkeyObserver() {
+        guard imHotkeyObserver == nil else { return }
+        imHotkeyObserver = DistributedNotificationCenter.default().addObserver(
+            forName: InputMethodHotkeyNotification.name,
+            object: nil,
+            queue: .main
+        ) { [weak self] notification in
+            self?.handleIMHotkeyNotification(notification)
+        }
+    }
+
+    private func handleIMHotkeyNotification(_ notification: Notification) {
+        guard eventTap == nil, !isRecordingHotkey, !NSApp.isActive, !CGPreflightListenEventAccess(),
+              let parsed = InputMethodHotkeyNotification.parse(notification.userInfo) else {
+            return
+        }
+        let match = hotkeyBinding.matchEvent(
+            isFlagsChanged: parsed.kind == "flagsChanged",
+            isKeyDown: parsed.kind == "keyDown",
+            isKeyUp: false,
+            isAutoRepeat: false,
+            keyCode: parsed.keyCode,
+            rawModifierFlags: parsed.modifierFlags
+        )
+        let now = ProcessInfo.processInfo.systemUptime
+        let decision: HotkeyDecision
+        switch match {
+        case .hotkeyDown:
+            decision = hotkeyState.hotkeyDownDecision(at: now, consumePress: false)
+        case .hotkeyUp:
+            decision = hotkeyState.hotkeyUpDecision(at: now)
+        case .otherKeyOrModifier:
+            decision = hotkeyState.otherKeyOrModifierPressedDecision(at: now)
+        case .hotkeyRepeat, .ignore:
+            return
+        }
+        handleHotkeyAction(decision.action)
     }
 
     private func installEventTap() -> Bool {
@@ -652,6 +693,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hotkeyEnabled = false
         stopEventTapUpgradeTimer()
         stopFallbackMonitors()
+        if let observer = imHotkeyObserver {
+            DistributedNotificationCenter.default().removeObserver(observer)
+            imHotkeyObserver = nil
+        }
         if let source = eventTapSource {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), source, .commonModes)
             eventTapSource = nil

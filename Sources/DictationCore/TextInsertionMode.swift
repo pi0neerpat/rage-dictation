@@ -1,6 +1,9 @@
 import Carbon
+import CoreGraphics
 import Darwin
 import Foundation
+import ImageIO
+import UniformTypeIdentifiers
 
 public enum TextInsertionMode: String, CaseIterable, Codable, Equatable, Hashable, Sendable {
     case accessibility = "accessibility"
@@ -289,12 +292,37 @@ public enum InputMethodInstallerError: LocalizedError {
     }
 }
 
+public enum InputMethodHotkeyNotification {
+    public static let name = Notification.Name("com.patrickgallagher.ragedictation.im.hotkeyEvent")
+
+    public static func userInfo(kind: String, keyCode: UInt16, modifierFlags: UInt64) -> [String: Any] {
+        [
+            "kind": kind,
+            "keyCode": Int(keyCode),
+            "modifierFlags": NSNumber(value: modifierFlags),
+        ]
+    }
+
+    public static func parse(_ userInfo: [AnyHashable: Any]?) -> (kind: String, keyCode: UInt16, modifierFlags: UInt64)? {
+        guard let userInfo,
+              let kind = userInfo["kind"] as? String,
+              let rawKeyCode = (userInfo["keyCode"] as? NSNumber)?.intValue,
+              rawKeyCode >= 0 && rawKeyCode <= Int(UInt16.max),
+              let rawFlags = (userInfo["modifierFlags"] as? NSNumber)?.uint64Value else {
+            return nil
+        }
+        return (kind, UInt16(rawKeyCode), rawFlags)
+    }
+}
+
 public enum InputMethodInstaller {
-    public static let bundleIdentifier = "com.patrickgallagher.ragedictation.inputmethod"
-    public static let inputSourceID = bundleIdentifier
+    public static let bundleIdentifier = "com.patrickgallagher.inputmethod.RageDictation"
+    public static let inputModeID = "com.patrickgallagher.inputmethod.RageDictation.dictation"
+    public static let inputSourceID = inputModeID
     public static let connectionName = "RageDictationIM_Connection"
     public static let controllerClassName = "RageDictationIMController"
     public static let executableName = "RageDictationIM"
+    public static let iconFileName = "RageDictationIM.tiff"
     public static let displayName = "Rage Dictation"
 
     public static var defaultInstallURL: URL {
@@ -311,16 +339,41 @@ public enum InputMethodInstaller {
             "CFBundleInfoDictionaryVersion": "6.0",
             "CFBundleName": displayName,
             "CFBundlePackageType": "APPL",
-            "CFBundleShortVersionString": "1.1.0",
-            "CFBundleVersion": "1",
-            "LSBackgroundOnly": true,
+            "CFBundleShortVersionString": "1.0",
+            "CFBundleSignature": "????",
+            "CFBundleVersion": "1.0",
+            "NSPrincipalClass": "NSApplication",
+            "LSUIElement": true,
             "LSMinimumSystemVersion": "14.0",
             "InputMethodConnectionName": connectionName,
             "InputMethodServerControllerClass": controllerClassName,
-            "TISInputSourceID": inputSourceID,
             "TISIntendedLanguage": "en",
             "tsInputMethodCharacterRepertoireKey": ["Latn"],
+            "tsInputMethodIconFileKey": iconFileName,
+            "ComponentInputModeDict": [
+                "tsVisibleInputModeOrderedArrayKey": [inputModeID],
+                "tsInputModeListKey": [
+                    inputModeID: [
+                        "TISInputSourceID": inputModeID,
+                        "TISIntendedLanguage": "en",
+                        "tsInputModeDefaultStateKey": true,
+                        "tsInputModeIsVisibleKey": true,
+                        "tsInputModePrimaryInScriptKey": true,
+                        "tsInputModeScriptKey": "smRoman",
+                        "tsInputModeMenuIconFileKey": iconFileName,
+                        "tsInputModePaletteIconFileKey": iconFileName,
+                    ],
+                ],
+            ],
         ]
+    }
+
+    public static func infoPlistStringsContent() -> String {
+        """
+        "CFBundleName" = "\(displayName)";
+        "CFBundleDisplayName" = "\(displayName)";
+        "\(inputModeID)" = "\(displayName)";
+        """
     }
 
     public static func infoPlistData() throws -> Data {
@@ -341,6 +394,44 @@ public enum InputMethodInstaller {
         return nil
     }
 
+    private static func locateIcon() -> URL? {
+        if let bundled = Bundle.main.url(forResource: "rage-menu-template", withExtension: "tiff") {
+            return bundled
+        }
+        let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
+        let repoIcon = cwd.appendingPathComponent("docs/rage-menu-template.tiff")
+        if FileManager.default.fileExists(atPath: repoIcon.path) {
+            return repoIcon
+        }
+        return nil
+    }
+
+    private static func writeFallbackTemplateTIFF(to url: URL) throws {
+        let size = 18
+        let colorSpace = CGColorSpaceCreateDeviceGray()
+        guard let ctx = CGContext(
+            data: nil,
+            width: size,
+            height: size,
+            bitsPerComponent: 8,
+            bytesPerRow: size,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue
+        ) else {
+            throw InputMethodInstallerError.plistSerializationFailed
+        }
+        ctx.setFillColor(gray: 1.0, alpha: 1.0)
+        ctx.fillEllipse(in: CGRect(x: 4, y: 3, width: 10, height: 12))
+        guard let image = ctx.makeImage(),
+              let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.tiff.identifier as CFString, 1, nil) else {
+            throw InputMethodInstallerError.plistSerializationFailed
+        }
+        CGImageDestinationAddImage(dest, image, nil)
+        guard CGImageDestinationFinalize(dest) else {
+            throw InputMethodInstallerError.plistSerializationFailed
+        }
+    }
+
     public static func installAndRegister(
         binaryURL: URL,
         installURL: URL = defaultInstallURL,
@@ -352,10 +443,28 @@ public enum InputMethodInstaller {
         }
         let contentsDir = installURL.appendingPathComponent("Contents", isDirectory: true)
         let macOSDir = contentsDir.appendingPathComponent("MacOS", isDirectory: true)
+        let resourcesDir = contentsDir.appendingPathComponent("Resources", isDirectory: true)
+        let enLprojDir = resourcesDir.appendingPathComponent("en.lproj", isDirectory: true)
         try fm.createDirectory(at: macOSDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: enLprojDir, withIntermediateDirectories: true)
 
         let plistData = try infoPlistData()
         try plistData.write(to: contentsDir.appendingPathComponent("Info.plist"), options: .atomic)
+        try infoPlistStringsContent().write(
+            to: enLprojDir.appendingPathComponent("InfoPlist.strings"),
+            atomically: true,
+            encoding: .utf8
+        )
+
+        let destIcon = resourcesDir.appendingPathComponent(iconFileName)
+        if fm.fileExists(atPath: destIcon.path) {
+            try fm.removeItem(at: destIcon)
+        }
+        if let sourceIcon = locateIcon() {
+            try fm.copyItem(at: sourceIcon, to: destIcon)
+        } else {
+            try writeFallbackTemplateTIFF(to: destIcon)
+        }
 
         let destBinary = macOSDir.appendingPathComponent(executableName)
         if fm.fileExists(atPath: destBinary.path) {
@@ -413,7 +522,7 @@ public enum InputMethodInstaller {
         } else if isEnabled {
             summary = "Installed — select \"Rage Dictation\" in Keyboard → Input Sources."
         } else {
-            summary = "Installed — enable \"Rage Dictation\" in Keyboard → Input Sources."
+            summary = "Installed — add \"Rage Dictation\" in Keyboard → Input Sources (English / Others)."
         }
         return InputMethodStatus(
             isInstalled: isInstalled,
@@ -426,11 +535,14 @@ public enum InputMethodInstaller {
     }
 
     private static func findInputSource() -> TISInputSource? {
-        let filter = [kTISPropertyInputSourceID as String: inputSourceID] as CFDictionary
-        guard let list = TISCreateInputSourceList(filter, true)?.takeRetainedValue() as? [TISInputSource] else {
-            return nil
+        for id in [inputModeID, bundleIdentifier] {
+            let filter = [kTISPropertyInputSourceID as String: id] as CFDictionary
+            if let list = TISCreateInputSourceList(filter, true)?.takeRetainedValue() as? [TISInputSource],
+               let selectable = list.first(where: { boolProperty($0, key: kTISPropertyInputSourceIsSelectCapable) }) {
+                return selectable
+            }
         }
-        return list.first
+        return nil
     }
 
     private static func boolProperty(_ source: TISInputSource, key: CFString) -> Bool {

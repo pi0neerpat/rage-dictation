@@ -20,12 +20,42 @@ final class RageDictationIMController: IMKInputController {
         super.deactivateServer(sender)
     }
 
+    // shortcut: IMK receives flagsChanged/keyDown only while a text client has focus; outside text fields without Accessibility, Input Monitoring or a custom Carbon shortcut is needed.
     override func recognizedEvents(_ sender: Any!) -> Int {
-        0
+        Int(NSEvent.EventTypeMask([.flagsChanged, .keyDown]).rawValue)
     }
 
     override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
-        false
+        guard let event else { return false }
+        if event.type == .flagsChanged {
+            let info = InputMethodHotkeyNotification.userInfo(
+                kind: "flagsChanged",
+                keyCode: event.keyCode,
+                modifierFlags: UInt64(event.modifierFlags.rawValue)
+            )
+            DistributedNotificationCenter.default().postNotificationName(
+                InputMethodHotkeyNotification.name,
+                object: nil,
+                userInfo: info,
+                deliverImmediately: true
+            )
+        } else if event.type == .keyDown {
+            let chordModifiers: NSEvent.ModifierFlags = [.command, .option, .control, .function]
+            if !event.modifierFlags.intersection(chordModifiers).isEmpty {
+                let info = InputMethodHotkeyNotification.userInfo(
+                    kind: "keyDown",
+                    keyCode: event.keyCode,
+                    modifierFlags: UInt64(event.modifierFlags.rawValue)
+                )
+                DistributedNotificationCenter.default().postNotificationName(
+                    InputMethodHotkeyNotification.name,
+                    object: nil,
+                    userInfo: info,
+                    deliverImmediately: true
+                )
+            }
+        }
+        return false
     }
 
     private func activeTextClient() -> (any IMKTextInput)? {
