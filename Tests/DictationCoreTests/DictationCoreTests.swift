@@ -301,6 +301,47 @@ final class DictationCoreTests: XCTestCase {
         XCTAssertFalse(UnicodeTyper.isTartVM(bundleIdentifier: nil, localizedName: nil, executableName: nil))
     }
 
+    func testSelectHostBridgeAddress() {
+        let withPrimary: [(name: String, ipv4: String)] = [
+            ("lo0", "127.0.0.1"),
+            ("en0", "10.0.0.5"),
+            ("utun4", "100.84.148.33"),
+            ("bridge101", "192.168.64.1"),
+            ("bridge100", "192.168.2.1"),
+        ]
+        XCTAssertEqual(VMBridge.selectHostBridgeAddress(from: withPrimary), "192.168.2.1")
+
+        let fallbackBridge: [(name: String, ipv4: String)] = [
+            ("en0", "10.0.0.5"),
+            ("bridge102", "192.168.65.1"),
+            ("bridge101", "192.168.64.1"),
+        ]
+        XCTAssertEqual(VMBridge.selectHostBridgeAddress(from: fallbackBridge), "192.168.64.1")
+
+        let noBridge: [(name: String, ipv4: String)] = [
+            ("lo0", "127.0.0.1"),
+            ("en0", "192.168.1.50"),
+            ("utun0", "100.64.0.1"),
+        ]
+        XCTAssertNil(VMBridge.selectHostBridgeAddress(from: noBridge))
+        XCTAssertNil(VMBridge.selectHostBridgeAddress(from: [("bridge100", "0.0.0.0"), ("bridge101", "not-an-ip")]))
+    }
+
+    func testParseDefaultGateway() {
+        let sample = """
+           route to: default
+        destination: default
+               mask: default
+            gateway: 192.168.2.1
+          interface: en0
+              flags: <UP,GATEWAY,DONE,STATIC,PRCLONING,GLOBAL>
+        """
+        XCTAssertEqual(VMBridge.parseDefaultGateway(routeOutput: sample), "192.168.2.1")
+        XCTAssertNil(VMBridge.parseDefaultGateway(routeOutput: "    gateway: fe80::1\n"))
+        XCTAssertNil(VMBridge.parseDefaultGateway(routeOutput: "    gateway: link#6\n"))
+        XCTAssertNil(VMBridge.parseDefaultGateway(routeOutput: "destination: default\n"))
+    }
+
     func testVMBridgeRoundTripAndUnicode() {
         let connected = expectation(description: "client connected")
         let received = expectation(description: "received all chunks")

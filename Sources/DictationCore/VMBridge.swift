@@ -32,6 +32,73 @@ public enum VMBridge {
         return addr
     }
 
+    public static func selectHostBridgeAddress(from interfaces: [(name: String, ipv4: String)]) -> String? {
+        let bridges = interfaces.filter {
+            $0.name.hasPrefix("bridge") && makeAddress(host: $0.ipv4, port: 1) != nil
+        }
+        if let primary = bridges.first(where: { $0.name == "bridge100" }) {
+            return primary.ipv4
+        }
+        return bridges.sorted { ($0.name, $0.ipv4) < ($1.name, $1.ipv4) }.first?.ipv4
+    }
+
+    public static func detectHostBridgeAddress() -> String? {
+        var ifaddr: UnsafeMutablePointer<ifaddrs>?
+        guard getifaddrs(&ifaddr) == 0, let first = ifaddr else { return nil }
+        defer { freeifaddrs(ifaddr) }
+
+        var candidates: [(name: String, ipv4: String)] = []
+        var cursor: UnsafeMutablePointer<ifaddrs>? = first
+        while let current = cursor {
+            let flags = current.pointee.ifa_flags
+            if (flags & UInt32(IFF_UP)) != 0,
+               let namePtr = current.pointee.ifa_name,
+               let addrPtr = current.pointee.ifa_addr,
+               addrPtr.pointee.sa_family == UInt8(AF_INET) {
+                let name = String(cString: namePtr)
+                var sin = addrPtr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
+                var buf = [CChar](repeating: 0, count: Int(INET_ADDRSTRLEN))
+                if inet_ntop(AF_INET, &sin, &buf, socklen_t(INET_ADDRSTRLEN)) != nil {
+                    candidates.append((name: name, ipv4: String(cString: buf)))
+                }
+            }
+            cursor = current.pointee.ifa_next
+        }
+        return selectHostBridgeAddress(from: candidates)
+    }
+
+    public static func parseDefaultGateway(routeOutput: String) -> String? {
+        for rawLine in routeOutput.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            guard line.hasPrefix("gateway:") else { continue }
+            let value = line.dropFirst("gateway:".count).trimmingCharacters(in: .whitespaces)
+            if makeAddress(host: value, port: 1) != nil {
+                return value
+            }
+        }
+        return nil
+    }
+
+    public static func detectDefaultGateway() -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/sbin/route")
+        process.arguments = ["-n", "get", "default"]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            if process.terminationStatus == 0,
+               let output = String(data: data, encoding: .utf8),
+               let gateway = parseDefaultGateway(routeOutput: output) {
+                return gateway
+            }
+        } catch {}
+        return defaultHost
+    }
+
     static func configureClientSocket(_ fd: Int32) {
         var one: Int32 = 1
         _ = setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &one, socklen_t(MemoryLayout<Int32>.size))
@@ -43,13 +110,14 @@ public enum VMBridge {
 }
 
 public final class VMBridgeServer {
-    private let host: String
+    private let host: String?
     private let port: UInt16
     private let retryInterval: TimeInterval
     private let onConnectionChange: ((Bool) -> Void)?
     private let queue = DispatchQueue(label: "rage-dictation.vm-bridge-server")
 
     private var running = false
+    private var _boundHost: String?
     private var _boundPort: UInt16 = 0
     private var listenFD: Int32 = -1
     private var acceptSource: DispatchSourceRead?
@@ -57,10 +125,11 @@ public final class VMBridgeServer {
     private var clientFD: Int32 = -1
     private var clientReadSource: DispatchSourceRead?
 
+    public var boundHost: String? { queue.sync { _boundHost } }
     public var boundPort: UInt16 { queue.sync { _boundPort } }
     public var isConnected: Bool { queue.sync { clientFD >= 0 } }
 
-    public init(host: String = VMBridge.defaultHost, port: UInt16 = VMBridge.defaultPort,
+    public init(host: String? = nil, port: UInt16 = VMBridge.defaultPort,
                 retryInterval: TimeInterval = 5.0, onConnectionChange: ((Bool) -> Void)? = nil) {
         self.host = host
         self.port = port
@@ -91,6 +160,7 @@ public final class VMBridgeServer {
                 Darwin.close(listenFD)
             }
             listenFD = -1
+            _boundHost = nil
             _boundPort = 0
         }
     }
@@ -107,7 +177,12 @@ public final class VMBridgeServer {
     }
 
     private func tryBindLocked() {
-        guard running, listenFD < 0, var addr = VMBridge.makeAddress(host: host, port: port) else { return }
+        guard running, listenFD < 0 else { return }
+        guard let bindHost = host ?? VMBridge.detectHostBridgeAddress(),
+              var addr = VMBridge.makeAddress(host: bindHost, port: port) else {
+            if host == nil { scheduleRetryLocked() }
+            return
+        }
         let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { scheduleRetryLocked(); return }
 
@@ -141,10 +216,12 @@ public final class VMBridgeServer {
                 Darwin.getsockname(fd, $0, &actualLen)
             }
         }
+        _boundHost = bindHost
         _boundPort = ok == 0 ? UInt16(bigEndian: actual.sin_port) : port
         listenFD = fd
         retryTimer?.cancel()
         retryTimer = nil
+        fputs("Rage Dictation VM bridge listening on \(bindHost):\(_boundPort)\n", stderr)
 
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
         source.setEventHandler { [weak self] in
@@ -237,7 +314,7 @@ public final class VMBridgeServer {
 }
 
 public final class VMBridgeClient {
-    private let host: String
+    private let host: String?
     private let port: UInt16
     private let reconnectInterval: TimeInterval
     private let onText: (String) -> Void
@@ -247,7 +324,7 @@ public final class VMBridgeClient {
     private var stopped = false
     private var wakePipe: [Int32] = [-1, -1]
 
-    public init(host: String = VMBridge.defaultHost, port: UInt16 = VMBridge.defaultPort,
+    public init(host: String? = nil, port: UInt16 = VMBridge.defaultPort,
                 reconnectInterval: TimeInterval = 2.0, onText: @escaping (String) -> Void) {
         self.host = host
         self.port = port
@@ -317,7 +394,8 @@ public final class VMBridgeClient {
     }
 
     private func connectWithTimeout(timeoutMs: Int32) -> Int32? {
-        guard var addr = VMBridge.makeAddress(host: host, port: port) else { return nil }
+        let targetHost = host ?? VMBridge.detectDefaultGateway()
+        guard var addr = VMBridge.makeAddress(host: targetHost, port: port) else { return nil }
         let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         guard fd >= 0 else { return nil }
         VMBridge.configureClientSocket(fd)

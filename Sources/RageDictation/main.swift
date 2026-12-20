@@ -106,7 +106,7 @@ struct RageDictation {
     }
 
     private static func runVMReceiver() -> Never {
-        let host = value("--host") ?? VMBridge.defaultHost
+        let explicitHost = value("--host")
         let port: UInt16
         if let rawPort = value("--port") {
             guard let parsed = UInt16(rawPort), parsed > 0 else {
@@ -120,8 +120,9 @@ struct RageDictation {
         if !AXIsProcessTrusted() {
             fputs("Rage Dictation VM receiver: Accessibility access is not enabled yet. Enable Rage Dictation in System Settings → Privacy & Security → Accessibility.\n", stderr)
         }
-        fputs("Rage Dictation VM receiver: connecting to \(host):\(port)\n", stderr)
-        let client = VMBridgeClient(host: host, port: port) { text in
+        let initialHost = explicitHost ?? VMBridge.detectDefaultGateway()
+        fputs("Rage Dictation VM receiver: connecting to \(initialHost):\(port)\n", stderr)
+        let client = VMBridgeClient(host: explicitHost, port: port) { text in
             DispatchQueue.main.async { UnicodeTyper.type(text) }
         }
         var signalSources: [DispatchSourceSignal] = []
@@ -375,7 +376,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func updateVMBridge() {
         if vmBridgeEnabled {
             if vmBridge == nil {
-                let server = VMBridgeServer { [weak self] _ in
+                let server = VMBridgeServer(host: nil, port: VMBridge.defaultPort) { [weak self] _ in
                     self?.refreshMenu()
                 }
                 server.start()
