@@ -15,6 +15,9 @@ struct RageDictation {
     @MainActor
     static func main() {
         signal(SIGPIPE, SIG_IGN)
+        if CommandLine.arguments.contains("--vm-receiver") {
+            runVMReceiver()
+        }
         if CommandLine.arguments.contains("--transcribe") {
             guard CommandLine.arguments.count >= 3, CommandLine.arguments[1] == "--transcribe" else {
                 fputs("Usage: RageDictation --transcribe audio.wav [--stream] [--model name] [--engine whisper|parakeet|speechanalyzer]\n", stderr)
@@ -102,6 +105,43 @@ struct RageDictation {
         return CommandLine.arguments[index + 1]
     }
 
+    private static func runVMReceiver() -> Never {
+        let host = value("--host") ?? VMBridge.defaultHost
+        let port: UInt16
+        if let rawPort = value("--port") {
+            guard let parsed = UInt16(rawPort), parsed > 0 else {
+                fputs("Rage Dictation VM receiver: invalid --port \(rawPort)\n", stderr)
+                exit(2)
+            }
+            port = parsed
+        } else {
+            port = VMBridge.defaultPort
+        }
+        if !AXIsProcessTrusted() {
+            fputs("Rage Dictation VM receiver: Accessibility access is not enabled yet. Enable Rage Dictation in System Settings → Privacy & Security → Accessibility.\n", stderr)
+        }
+        fputs("Rage Dictation VM receiver: connecting to \(host):\(port)\n", stderr)
+        let client = VMBridgeClient(host: host, port: port) { text in
+            DispatchQueue.main.async { UnicodeTyper.type(text) }
+        }
+        var signalSources: [DispatchSourceSignal] = []
+        for sig in [SIGINT, SIGTERM] {
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            source.setEventHandler {
+                client.stop()
+                exit(0)
+            }
+            source.resume()
+            signalSources.append(source)
+        }
+        client.start()
+        withExtendedLifetime((client, signalSources)) {
+            RunLoop.main.run()
+        }
+        exit(0)
+    }
+
 }
 
 MainActor.assumeIsolated { RageDictation.main() }
@@ -147,6 +187,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var takeModel = ModelCatalog.defaultModelName
     private var takeStreaming = true
     private var takeEngine: SpeechEngine = .whisperCpp
+    private var vmBridge: VMBridgeServer?
     private let downloader = ModelDownloader()
     private var modelMenuItems: [String: NSMenuItem] = [:]
     private var downloadError: String?
@@ -165,6 +206,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var copyToClipboard: Bool { defaults.bool(forKey: "copyToClipboard") }
     private var speechEngine: SpeechEngine { SpeechEngine.load(from: defaults) }
     private var textInsertionMode: TextInsertionMode { TextInsertionMode.load(from: defaults) }
+    private var vmBridgeEnabled: Bool { defaults.bool(forKey: "vmBridgeEnabled") }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
@@ -182,6 +224,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if !CommandLine.arguments.contains("--no-hotkey") {
             installHotkey()
         }
+        updateVMBridge()
         if CommandLine.arguments.contains("--onboarding") || !defaults.bool(forKey: "hasCompletedOnboarding") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
                 self?.showOnboarding()
@@ -191,6 +234,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         downloader.cancel()
+        vmBridge?.stop()
+        vmBridge = nil
         stopHotkeyMonitoring()
         DispatchQueue.global(qos: .userInitiated).async {
             Transcriber.stopAllEngines()
@@ -201,6 +246,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         downloader.cancel()
+        vmBridge?.stop()
+        vmBridge = nil
         stopHotkeyMonitoring()
     }
 
@@ -277,6 +324,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let login = NSMenuItem(title: "Open at Login", action: #selector(toggleLogin), keyEquivalent: "")
         login.state = SMAppService.mainApp.status == .enabled ? .on : .off
         menu.addItem(login)
+        if NSEvent.modifierFlags.contains(.option) || vmBridgeEnabled {
+            let bridgeTitle: String
+            if !vmBridgeEnabled {
+                bridgeTitle = "VM Bridge (Tart)"
+            } else if vmBridge?.isConnected == true {
+                bridgeTitle = "VM Bridge (Tart) — Connected"
+            } else {
+                bridgeTitle = "VM Bridge (Tart) — Listening"
+            }
+            let bridgeItem = NSMenuItem(title: bridgeTitle, action: #selector(toggleVMBridge), keyEquivalent: "")
+            bridgeItem.state = vmBridgeEnabled ? .on : .off
+            menu.addItem(bridgeItem)
+        }
         menu.addItem(.separator())
         menu.addItem(NSMenuItem(title: "Settings…", action: #selector(openSettings), keyEquivalent: ","))
         menu.addItem(.separator())
@@ -304,6 +364,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func toggleCopyToClipboard() {
         defaults.set(!copyToClipboard, forKey: "copyToClipboard")
         refreshMenu()
+    }
+
+    @objc private func toggleVMBridge() {
+        defaults.set(!vmBridgeEnabled, forKey: "vmBridgeEnabled")
+        updateVMBridge()
+        refreshMenu()
+    }
+
+    private func updateVMBridge() {
+        if vmBridgeEnabled {
+            if vmBridge == nil {
+                let server = VMBridgeServer { [weak self] _ in
+                    self?.refreshMenu()
+                }
+                server.start()
+                vmBridge = server
+            }
+        } else {
+            vmBridge?.stop()
+            vmBridge = nil
+        }
     }
 
     @MainActor
@@ -1015,8 +1096,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func isFrontmostTartVM() -> Bool {
+        let frontmost = NSWorkspace.shared.frontmostApplication
+        return UnicodeTyper.isTartVM(
+            bundleIdentifier: frontmost?.bundleIdentifier,
+            localizedName: frontmost?.localizedName,
+            executableName: frontmost?.executableURL?.lastPathComponent
+        )
+    }
+
     private func insertFinalText(_ text: String) {
         guard !text.isEmpty else { return }
+        if vmBridgeEnabled && isFrontmostTartVM() {
+            if vmBridge?.send(text) != true {
+                logMessage("vm bridge send skipped: no Tart VM receiver connected")
+            }
+            return
+        }
         if textInsertionMode == .inputMethod {
             if let response = InputMethodIPC.send(.commit(text: text)), response.ok && response.activeClient {
                 return
@@ -1034,13 +1130,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func updateVolatileText(_ text: String) {
-        guard textInsertionMode == .inputMethod else { return }
+        guard textInsertionMode == .inputMethod, !(vmBridgeEnabled && isFrontmostTartVM()) else { return }
         let command: InputMethodCommand = text.isEmpty ? .clear : .marked(text: text)
         _ = InputMethodIPC.send(command)
     }
 
     private func clearVolatileText() {
-        guard textInsertionMode == .inputMethod else { return }
+        guard textInsertionMode == .inputMethod, !(vmBridgeEnabled && isFrontmostTartVM()) else { return }
         _ = InputMethodIPC.send(.clear)
     }
 

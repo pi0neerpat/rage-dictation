@@ -22,4 +22,10 @@ public enum UnicodeTyper {
             }
         }
     }
+
+    public static func isTartVM(bundleIdentifier: String?, localizedName: String?, executableName: String?) -> Bool {
+        executableName?.lowercased() == "tart"
+            || localizedName?.lowercased() == "tart"
+            || bundleIdentifier == "org.cirruslabs.tart"
+    }
 }
