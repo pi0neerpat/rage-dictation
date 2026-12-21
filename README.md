@@ -20,6 +20,10 @@
   <a href="https://ragedictation.com"><img alt="$30 one-time — ragedictation.com" src="https://img.shields.io/badge/%2430%20one--time-ragedictation.com-007aff?style=flat-square"></a>
 </p>
 
+<p align="center">
+  <img src="docs/rage-demo.gif" alt="Rage Dictation live demo — hold Right Command, waveform pulses below the terminal, words stream live at your cursor" width="760">
+</p>
+
 ## Get Rage Dictation
 
 ### Download Signed `.dmg` — `$30` one-time
@@ -49,12 +53,6 @@ If using `whisper.cpp`, install the local transcription engine with Homebrew (`.
 ```bash
 brew install whisper-cpp
 ```
-
-## Features
-
-<p align="center">
-  <img src="docs/rage-features.png" alt="Six Rage Dictation features. Hold or double-tap Right Command, on-device Whisper, built-in model manager, live waveform pill, live text injection, and source-available native Swift." width="100%">
-</p>
 
 ## Engines
 
