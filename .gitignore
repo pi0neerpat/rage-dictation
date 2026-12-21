@@ -12,3 +12,5 @@ dist/
 
 # Internal project docs & notes (local-only; never pushed)
 docs/
+
+website/feedback.json
