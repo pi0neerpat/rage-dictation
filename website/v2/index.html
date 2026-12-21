@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#10110e">
+  <meta name="description" content="Rage Dictation types at your cursor on macOS. Fast, on-device transcription, no Accessibility permission with the keyboard input source, and $30 once.">
+  <title>Rage Dictation — Press. Speak. Rage.</title>
+  <link rel="icon" href="../assets/rage-dictation.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+  <script src="demo.js" defer></script>
+</head>
+<body id="top">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header shell">
+    <a class="brand" href="#top">
+      <img src="../assets/rage-dictation.svg" alt="" width="36" height="36">
+      Rage Dictation
+    </a>
+    <nav aria-label="Main navigation">
+      <a href="#features">Features</a>
+      <a href="https://github.com/pi0neerpat/rage-dictation">Source</a>
+      <a class="nav-cta" href="#get">Get the app <span aria-hidden="true">↘</span></a>
+    </nav>
+  </header>
+
+  <main id="main">
+    <section class="hero shell" aria-labelledby="headline">
+      <div class="hero-copy">
+        <p class="platform"><img src="../assets/rage-menu-template.svg" alt="" width="16" height="16"> Native dictation for macOS</p>
+        <h1 id="headline">Press.<br class="lead-break"> Speak.<br><em>Rage.</em></h1>
+        <p class="hero-lede">Dictate straight into any app. Your voice stays on your Mac. The keyboard input source needs <strong>no Accessibility permission.</strong></p>
+        <div class="hero-actions">
+          <a class="button primary" href="#demo" id="try-demo">Try the demo <span aria-hidden="true">↗</span></a>
+          <a class="button secondary" href="#get">Get it for $30</a>
+        </div>
+        <p class="compatibility">macOS 14+ <span aria-hidden="true">/</span> Apple Silicon &amp; Intel</p>
+      </div>
+
+      <div class="demo-stage">
+        <div class="demo-window" id="demo" aria-labelledby="window-title" role="region">
+          <div class="title-bar">
+            <span class="window-lights" aria-hidden="true"><i></i><i></i><i></i></span>
+            <span id="window-title">Welcome to Rage Dictation</span>
+            <span class="demo-indicator" aria-hidden="true">Demo</span>
+          </div>
+          <ol class="steps" aria-label="Onboarding steps">
+            <li><button type="button" data-step="1" aria-controls="welcome-panel"><span>1</span> Welcome</button></li>
+            <li><button type="button" data-step="2" aria-controls="setup-panel"><span>2</span> Setup</button></li>
+            <li><button type="button" data-step="3" aria-controls="try-panel" aria-current="step"><span>3</span> Try It Now</button></li>
+          </ol>
+          <section class="demo-panel info-panel" id="welcome-panel" data-panel="1" aria-labelledby="welcome-heading" hidden>
+            <div class="panel-intro">
+              <img src="../assets/rage-dictation.svg" alt="" width="64" height="64">
+              <h2 id="welcome-heading" tabindex="-1">Welcome to Rage Dictation</h2>
+              <p>Hold Right ⌘ to talk. Double-tap to keep talking hands-free. Your words land right where you’re typing.</p>
+            </div>
+            <div class="panel-nav"><button class="button primary" type="button" data-go="2">Continue to setup <span aria-hidden="true">→</span></button></div>
+          </section>
+          <section class="demo-panel info-panel" id="setup-panel" data-panel="2" aria-labelledby="setup-heading" hidden>
+            <div class="panel-intro">
+              <h2 id="setup-heading" tabindex="-1">Keyboard Input</h2>
+              <p>In the Mac app, select <strong>Rage Dictation</strong> in your keyboard input sources. The native input source handles Right ⌘ and types at your cursor.</p>
+              <p class="setup-note"><span aria-hidden="true">✓</span> No Accessibility permission required</p>
+            </div>
+            <div class="panel-nav">
+              <button class="button secondary" type="button" data-go="1">Back</button>
+              <button class="button primary" type="button" data-go="3">Try it now <span aria-hidden="true">→</span></button>
+            </div>
+          </section>
+          <section class="demo-panel" id="try-panel" data-panel="3" aria-labelledby="try-heading">
+            <h2 id="try-heading">Try It Now</h2>
+            <p class="demo-instructions" id="demo-instructions">Hold or double-tap <kbd>Right ⌘</kbd> or <kbd>Space</kbd> to dictate.</p>
+            <div class="scratch-area">
+              <div class="scratch-top">
+                <label for="scratchpad"><span aria-hidden="true">▤</span> Scratchpad</label>
+                <button id="clear" type="button">Clear</button>
+              </div>
+              <textarea id="scratchpad" rows="4" aria-describedby="demo-instructions" spellcheck="false" placeholder="Start speaking and watch words appear here…"></textarea>
+              <div class="waveform" id="waveform" aria-hidden="true" hidden></div>
+            </div>
+            <div class="demo-controls">
+              <button id="push-to-talk" type="button"><span aria-hidden="true">⌘</span> Push to talk</button>
+              <button id="hands-free" type="button" aria-pressed="false"><span aria-hidden="true">∿</span> Hands-free</button>
+            </div>
+            <p class="demo-meta"><span id="demo-status" role="status">Ready</span><span>Simulated speech · No mic access</span></p>
+            <noscript><p class="noscript">Enable JavaScript to play the interactive demo.</p></noscript>
+          </section>
+        </div>
+      </div>
+    </section>
+
+    <section class="features shell" id="features" aria-labelledby="features-heading">
+      <div class="section-heading">
+        <h2 id="features-heading">Your cursor. Your words.</h2>
+      </div>
+      <div class="feature-grid">
+        <article>
+          <span class="feature-icon" aria-hidden="true">›_</span>
+          <h3>Fast in any app.</h3>
+          <p>Dictate into Terminal, your editor, Slack, Notes, or a browser. Rage types right at the cursor without touching your clipboard.</p>
+        </article>
+        <article>
+          <span class="feature-icon waveform-icon" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+          <h3>100% on-device.</h3>
+          <p>Live streaming with Apple SpeechAnalyzer on Tahoe, prewarmed <code>whisper.cpp</code>, or NVIDIA Parakeet CoreML on Apple Silicon. Zero uploads, accounts, or tracking.</p>
+        </article>
+        <article>
+          <span class="feature-icon" aria-hidden="true">⌘</span>
+          <h3>No Accessibility grant.</h3>
+          <p>The native <code>RageDictationIM</code> keyboard input source handles Right ⌘ and typing through macOS InputMethodKit.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="purchase shell" id="get" aria-labelledby="purchase-heading">
+      <div class="section-heading">
+        <h2 id="purchase-heading">Yours for keeps.</h2>
+        <p>One payment for the signed app, or build it yourself for free.</p>
+      </div>
+      <div class="purchase-grid">
+        <article class="offer signed">
+          <p class="offer-label">Signed Mac app</p>
+          <h3>$30 <small>one time</small></h3>
+          <p>Lifetime license. No subscription. The universal <code>.dmg</code> is Apple Developer ID signed and notarized for macOS 14 and later.</p>
+          <!-- Replace the disabled button with <a class="button primary" href="VERIFIED_STRIPE_PAYMENT_LINK">Buy for $30</a> when the payment link is available. -->
+          <button class="button secondary" type="button" disabled>Checkout unavailable</button>
+        </article>
+        <article class="offer source">
+          <p class="offer-label">Build from source</p>
+          <h3>Free <small>for personal use</small></h3>
+          <pre aria-label="Install commands"><code>git clone https://github.com/pi0neerpat/rage-dictation.git
+cd rage-dictation
+./install.sh</code></pre>
+          <a class="button secondary" href="https://github.com/pi0neerpat/rage-dictation">View source on GitHub <span aria-hidden="true">↗</span></a>
+        </article>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer shell">
+    <a class="brand" href="#top"><img src="../assets/rage-dictation.svg" alt="" width="28" height="28"> Rage Dictation</a>
+    <a href="https://github.com/pi0neerpat/rage-dictation">GitHub <span aria-hidden="true">↗</span></a>
+  </footer>
+</body>
+</html>
