@@ -1,0 +1,11 @@
+.debug/
+.DS_Store
+*.part
+
+.build/
+/BestDictation.app/
+/RageDictation.app/
+/Rage Dictation.app/
+
+dist/
+*.dmg

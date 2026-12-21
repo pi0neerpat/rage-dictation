@@ -1,0 +1,45 @@
+Rage Dictation Source-Available Personal Use License
+
+Copyright (c) 2026 Patrick Gallagher (pi0neerpat). All rights reserved.
+
+This license governs the Rage Dictation source code and accompanying files
+in this repository (the "Software").
+
+1. Personal Use Grant
+You are granted a non-exclusive, non-transferable, royalty-free right to view,
+download, modify, and compile the Software from source solely for your own
+personal, non-commercial use on macOS computers that you own or control.
+
+2. Restrictions (No Redistribution or Commercial Resale)
+Without a separate written commercial license from the copyright holder, you
+may NOT:
+- Redistribute, republish, sublicense, sell, rent, lease, or otherwise make
+  available compiled binaries (including .app bundles, .dmg disk images,
+  installers, package manager feeds, or App Store builds) of the Software or
+  any derivative work.
+- Redistribute the Software or modified copies of its source code for
+  commercial purposes or as a competing product or service.
+- Use the Software in a commercial organization for redistribution or resale.
+
+3. Official Signed Binaries
+Official signed and notarized macOS .dmg builds of Rage Dictation are
+available from the copyright holder for a one-time $30 license at:
+https://ragedictation.com
+
+4. Third-Party Components and Models
+This license applies only to the Rage Dictation code and assets authored by
+the copyright holder. Third-party libraries, tools, and model weights —
+including whisper.cpp, OpenAI Whisper models, FluidAudio, and NVIDIA Parakeet
+model weights — are NOT covered by this license and remain subject to their
+own respective licenses and terms.
+
+5. Disclaimer of Warranty
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT.
+
+6. Limitation of Liability
+IN NO EVENT SHALL THE AUTHOR OR COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM,
+DAMAGES, OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT, OR
+OTHERWISE, ARISING FROM, OUT OF, OR IN CONNECTION WITH THE SOFTWARE OR THE
+USE OR OTHER DEALINGS IN THE SOFTWARE.
