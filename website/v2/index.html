@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#10110e">
-  <meta name="description" content="Rage Dictation types at your cursor on macOS. Fast, on-device transcription, no Accessibility permission with the keyboard input source, and $30 once.">
+  <meta name="description" content="Dictate straight into coding agents, terminals, and editors on macOS. On-device transcription, no Accessibility permission with the keyboard input source, and $30 once.">
   <title>Rage Dictation — Press. Speak. Rage.</title>
   <link rel="icon" href="../assets/rage-dictation.svg" type="image/svg+xml">
   <link rel="stylesheet" href="styles.css">
@@ -29,65 +29,46 @@
       <div class="hero-copy">
         <p class="platform"><img src="../assets/rage-menu-template.svg" alt="" width="16" height="16"> Native dictation for macOS</p>
         <h1 id="headline">Press.<br class="lead-break"> Speak.<br><em>Rage.</em></h1>
-        <p class="hero-lede">Dictate straight into any app. Your voice stays on your Mac. The keyboard input source needs <strong>no Accessibility permission.</strong></p>
+        <p class="hero-lede">Speak specs and instructions straight into your coding agent, terminal, or editor. Your voice stays on your Mac, and the keyboard input source needs <strong>no Accessibility permission.</strong></p>
         <div class="hero-actions">
-          <a class="button primary" href="#demo" id="try-demo">Try the demo <span aria-hidden="true">↗</span></a>
-          <a class="button secondary" href="#get">Get it for $30</a>
+          <a class="button primary" href="#get">Get it for $30</a>
+          <a class="button secondary" href="#source">Build from source</a>
         </div>
         <p class="compatibility">macOS 14+ <span aria-hidden="true">/</span> Apple Silicon &amp; Intel</p>
       </div>
 
-      <div class="demo-stage">
-        <div class="demo-window" id="demo" aria-labelledby="window-title" role="region">
+      <div class="demo-stage" role="img" aria-label="Hold Right ⌘ to dictate directly into Terminal: Find the race in the worker pool, patch it, and run the focused tests.">
+        <div class="demo-window" aria-hidden="true">
           <div class="title-bar">
-            <span class="window-lights" aria-hidden="true"><i></i><i></i><i></i></span>
-            <span id="window-title">Welcome to Rage Dictation</span>
-            <span class="demo-indicator" aria-hidden="true">Demo</span>
+            <span class="window-lights"><i></i><i></i><i></i></span>
+            <span>~/projects/acme — zsh</span>
           </div>
-          <ol class="steps" aria-label="Onboarding steps">
-            <li><button type="button" data-step="1" aria-controls="welcome-panel"><span>1</span> Welcome</button></li>
-            <li><button type="button" data-step="2" aria-controls="setup-panel"><span>2</span> Setup</button></li>
-            <li><button type="button" data-step="3" aria-controls="try-panel" aria-current="step"><span>3</span> Try It Now</button></li>
-          </ol>
-          <section class="demo-panel info-panel" id="welcome-panel" data-panel="1" aria-labelledby="welcome-heading" hidden>
-            <div class="panel-intro">
-              <img src="../assets/rage-dictation.svg" alt="" width="64" height="64">
-              <h2 id="welcome-heading" tabindex="-1">Welcome to Rage Dictation</h2>
-              <p>Hold Right ⌘ to talk. Double-tap to keep talking hands-free. Your words land right where you’re typing.</p>
-            </div>
-            <div class="panel-nav"><button class="button primary" type="button" data-go="2">Continue to setup <span aria-hidden="true">→</span></button></div>
-          </section>
-          <section class="demo-panel info-panel" id="setup-panel" data-panel="2" aria-labelledby="setup-heading" hidden>
-            <div class="panel-intro">
-              <h2 id="setup-heading" tabindex="-1">Keyboard Input</h2>
-              <p>In the Mac app, select <strong>Rage Dictation</strong> in your keyboard input sources. The native input source handles Right ⌘ and types at your cursor.</p>
-              <p class="setup-note"><span aria-hidden="true">✓</span> No Accessibility permission required</p>
-            </div>
-            <div class="panel-nav">
-              <button class="button secondary" type="button" data-go="1">Back</button>
-              <button class="button primary" type="button" data-go="3">Try it now <span aria-hidden="true">→</span></button>
-            </div>
-          </section>
-          <section class="demo-panel" id="try-panel" data-panel="3" aria-labelledby="try-heading">
-            <h2 id="try-heading">Try It Now</h2>
-            <p class="demo-instructions" id="demo-instructions">Hold or double-tap <kbd>Right ⌘</kbd> or <kbd>Space</kbd> to dictate.</p>
-            <div class="scratch-area">
-              <div class="scratch-top">
-                <label for="scratchpad"><span aria-hidden="true">▤</span> Scratchpad</label>
-                <button id="clear" type="button">Clear</button>
-              </div>
-              <textarea id="scratchpad" rows="4" aria-describedby="demo-instructions" spellcheck="false" placeholder="Start speaking and watch words appear here…"></textarea>
-              <div class="waveform" id="waveform" aria-hidden="true" hidden></div>
-            </div>
-            <div class="demo-controls">
-              <button id="push-to-talk" type="button"><span aria-hidden="true">⌘</span> Push to talk</button>
-              <button id="hands-free" type="button" aria-pressed="false"><span aria-hidden="true">∿</span> Hands-free</button>
-            </div>
-            <p class="demo-meta"><span id="demo-status" role="status">Ready</span><span>Simulated speech · No mic access</span></p>
-            <noscript><p class="noscript">Enable JavaScript to play the interactive demo.</p></noscript>
-          </section>
+          <div class="terminal-body"><span class="terminal-text">Find the race in the worker pool, patch it, and run the focused tests.</span><span class="terminal-caret"></span></div>
+        </div>
+        <div class="demo-hud" aria-hidden="true">
+          <div class="waveform">
+            <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+            <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+            <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+          </div>
+          <kbd class="demo-key">Right ⌘</kbd>
         </div>
       </div>
+    </section>
+
+    <section class="app-compatibility shell" aria-labelledby="compatibility-heading">
+      <h2 id="compatibility-heading">Built for vibe coding in any Mac app.</h2>
+      <ul class="app-list" role="list">
+        <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8m0-12.8L5.6 18.4M8.5 3.7l7 16.6m4.8-11.8-16.6 7"/></svg>Claude Code</li>
+        <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5a4.4 4.4 0 0 1 7.8-1 4.4 4.4 0 0 1 5 5.9 4.4 4.4 0 0 1-2.8 7.4 4.4 4.4 0 0 1-7.8 1.9 4.4 4.4 0 0 1-5.8-5.1A4.4 4.4 0 0 1 8 5Z"/><path d="m8 9 3 3-3 3m6 0h3"/></svg>Codex</li>
+        <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2.5 8.3 4.8v9.4L12 21.5l-8.3-4.8V7.3L12 2.5ZM3.7 7.3l8.3 4.8 8.3-4.8M12 12.1v9.4m8.3-14.2L3.7 16.7"/></svg>Cursor</li>
+        <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V9a8 8 0 0 1 16 0v10l-4-2-4 3-4-3-4 2Zm3.5-9 2.5 2-2.5 2m6.5 0h3"/></svg>Ghostty</li>
+        <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h14L10 20H3l8-11H5l2-5Z"/></svg>Warp</li>
+        <li><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7.5 8 3.5 3.5L7.5 15m6 0H17"/></svg>iTerm2</li>
+        <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 4 3-2 8 6-2.5 3.5-2.5-2L7 21l-3-2 8-11-3-2V4Z"/></svg>Xcode</li>
+        <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m17 3 4 2v14l-4 2-8-7-4 3-2-2 4-3-4-3 2-2 4 3 8-7Zm0 4-5.5 5 5.5 5V7Z"/></svg>VS Code</li>
+        <li><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M7 6.5h.1m3 0h.1m1 5v6m-2-6h4m-4 6h4"/></svg>Any Mac app</li>
+      </ul>
     </section>
 
     <section class="features shell" id="features" aria-labelledby="features-heading">
@@ -98,7 +79,7 @@
         <article>
           <span class="feature-icon" aria-hidden="true">›_</span>
           <h3>Fast in any app.</h3>
-          <p>Dictate into Terminal, your editor, Slack, Notes, or a browser. Rage types right at the cursor without touching your clipboard.</p>
+          <p>Speak specs, context, and instructions into coding agents, terminals, and editors faster than you can type. Your words land at the cursor and your clipboard stays intact.</p>
         </article>
         <article>
           <span class="feature-icon waveform-icon" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
@@ -126,7 +107,7 @@
           <!-- Replace the disabled button with <a class="button primary" href="VERIFIED_STRIPE_PAYMENT_LINK">Buy for $30</a> when the payment link is available. -->
           <button class="button secondary" type="button" disabled>Checkout unavailable</button>
         </article>
-        <article class="offer source">
+        <article class="offer source" id="source">
           <p class="offer-label">Build from source</p>
           <h3>Free <small>for personal use</small></h3>
           <pre aria-label="Install commands"><code>git clone https://github.com/pi0neerpat/rage-dictation.git
