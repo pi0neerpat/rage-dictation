@@ -1,419 +1,124 @@
 <!doctype html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>ragedictation.com — Design Review Studio</title>
-  <link rel="icon" type="image/svg+xml" href="./assets/rage-dictation.svg" />
-  <link rel="stylesheet" href="./studio.css" />
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#10110e">
+  <meta name="description" content="Dictate straight into coding agents, terminals, and editors on macOS. On-device transcription, no Accessibility permission with the keyboard input source, and $30 once.">
+  <title>Rage Dictation — Press. Speak. Rage.</title>
+  <link rel="icon" href="./assets/rage-dictation.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles.css">
+  <script src="demo.js" defer></script>
 </head>
-<body>
-  <div class="studio-shell">
-    <header class="toolbar" aria-label="Design review controls">
-      <div class="toolbar-brand">
-        <img
-          src="./assets/rage-dictation.svg"
-          alt="Rage Dictation"
-          width="24"
-          height="24"
-          class="brand-icon"
-        />
-        <div class="brand-text">
-          <span class="brand-name">ragedictation.com</span>
-          <span class="brand-sub">Design Review</span>
-        </div>
-      </div>
+<body id="top">
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="site-header shell">
+    <a class="brand" href="#top">
+      <img src="./assets/rage-dictation.svg" alt="" width="36" height="36">
+      Rage Dictation
+    </a>
+    <nav aria-label="Main navigation">
+      <a href="#features">Features</a>
+      <a class="nav-cta" href="#get">Download for Mac</a>
+    </nav>
+  </header>
 
-      <nav class="segmented design-switcher" aria-label="Design views">
-        <button type="button" class="seg-btn is-active" data-view="v1" aria-pressed="true">
-          <span>Design 1</span>
-          <span class="seg-star" data-star-for="v1" hidden aria-label="Favorited">★</span>
-          <span class="seg-count" data-count-for="v1" hidden>0</span>
-        </button>
-        <button type="button" class="seg-btn" data-view="v2" aria-pressed="false">
-          <span>Design 2</span>
-          <span class="seg-star" data-star-for="v2" hidden aria-label="Favorited">★</span>
-          <span class="seg-count" data-count-for="v2" hidden>0</span>
-        </button>
-        <button type="button" class="seg-btn" data-view="v3" aria-pressed="false">
-          <span>Design 3</span>
-          <span class="seg-star" data-star-for="v3" hidden aria-label="Favorited">★</span>
-          <span class="seg-count" data-count-for="v3" hidden>0</span>
-        </button>
-        <button type="button" class="seg-btn" data-view="compare" aria-pressed="false">
-          <span>Compare All 3</span>
-        </button>
-      </nav>
-
-      <div class="toolbar-actions">
-        <div class="single-only-controls" id="single-only-controls">
-          <div class="segmented viewport-switcher" role="group" aria-label="Viewport presets">
-            <button
-              type="button"
-              class="seg-btn vp-btn is-active"
-              data-viewport="desktop"
-              aria-pressed="true"
-              title="Desktop viewport (100%)"
-            >
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <rect x="1.5" y="2.5" width="13" height="9" rx="1.6" stroke="currentColor" stroke-width="1.35"/>
-                <path d="M5.5 13.5h5M8 11.5v2" stroke="currentColor" stroke-width="1.35" stroke-linecap="round"/>
-              </svg>
-              <span class="vp-label">Desktop</span>
-            </button>
-            <button
-              type="button"
-              class="seg-btn vp-btn"
-              data-viewport="tablet"
-              aria-pressed="false"
-              title="Tablet viewport (820px)"
-            >
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <rect x="3" y="1.75" width="10" height="12.5" rx="1.8" stroke="currentColor" stroke-width="1.35"/>
-                <circle cx="8" cy="12" r="0.7" fill="currentColor"/>
-              </svg>
-              <span class="vp-label">Tablet</span>
-            </button>
-            <button
-              type="button"
-              class="seg-btn vp-btn"
-              data-viewport="mobile"
-              aria-pressed="false"
-              title="Mobile viewport (390px)"
-            >
-              <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-                <rect x="4.5" y="1.5" width="7" height="13" rx="1.8" stroke="currentColor" stroke-width="1.35"/>
-                <path d="M7 12.25h2" stroke="currentColor" stroke-width="1.25" stroke-linecap="round"/>
-              </svg>
-              <span class="vp-label">Mobile</span>
-            </button>
-          </div>
-
-          <a
-            id="open-standalone-link"
-            class="tool-btn"
-            href="./v1/"
-            target="_blank"
-            rel="noopener noreferrer"
-            title="Open active design in a new tab"
-          >
-            <span>Open</span>
-            <span aria-hidden="true">↗</span>
+  <main id="main">
+    <section class="hero shell" aria-labelledby="headline">
+      <div class="hero-copy">
+        <p class="platform"><img src="./assets/rage-menu-template.svg" alt="" width="16" height="16"> Native dictation for macOS</p>
+        <h1 id="headline">Press.<br class="lead-break"> Speak.<br><em>Rage.</em></h1>
+        <p class="hero-lede">Speak specs and instructions straight into your coding agent, terminal, or editor. Your voice stays on your Mac — <strong>no Accessibility permission, no clipboard clobbering.</strong></p>
+        <div class="hero-actions">
+          <a class="button primary" href="#get">
+            <svg class="download-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4m0-14v7m-3-3 3 3 3-3"/></svg>
+            Download for Mac — $30
           </a>
-
-          <button
-            type="button"
-            id="pin-mode-btn"
-            class="tool-btn pin-btn"
-            aria-pressed="false"
-            title="Pin a comment anywhere on the page (C)"
-          >
-            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-              <path d="M8 14s4.5-3.85 4.5-7.4a4.5 4.5 0 1 0-9 0C3.5 10.15 8 14 8 14Z" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/>
-              <circle cx="8" cy="6.5" r="1.5" fill="currentColor"/>
-            </svg>
-            <span class="btn-text">Pin</span>
-            <kbd class="kbd-hint">C</kbd>
-          </button>
-
-          <button
-            type="button"
-            id="favorite-active-btn"
-            class="tool-btn fav-btn"
-            aria-pressed="false"
-            aria-label="Favorite active design"
-            title="Favorite active design"
-          >
-            <span class="fav-glyph" aria-hidden="true">☆</span>
-          </button>
         </div>
-
-        <button
-          type="button"
-          id="copy-feedback-btn"
-          class="tool-btn"
-          title="Copy Markdown feedback summary to clipboard"
-        >
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <rect x="5.25" y="5.25" width="8.25" height="8.25" rx="1.6" stroke="currentColor" stroke-width="1.35"/>
-            <path d="M10.75 5.25V4A1.5 1.5 0 0 0 9.25 2.5H4A1.5 1.5 0 0 0 2.5 4v5.25A1.5 1.5 0 0 0 4 10.75h1.25" stroke="currentColor" stroke-width="1.35"/>
-          </svg>
-          <span class="btn-text" id="copy-feedback-label">Copy Feedback</span>
-        </button>
-
-        <button
-          type="button"
-          id="comments-toggle-btn"
-          class="tool-btn comments-btn"
-          aria-expanded="true"
-          aria-controls="comments-sidebar"
-          title="Toggle comments drawer"
-        >
-          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" aria-hidden="true">
-            <path d="M2.5 3.75A1.75 1.75 0 0 1 4.25 2h7.5a1.75 1.75 0 0 1 1.75 1.75v5.5A1.75 1.75 0 0 1 11.75 11H7.2l-3.1 2.45a.4.4 0 0 1-.65-.31V11A1.75 1.75 0 0 1 2.5 9.25v-5.5Z" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round"/>
-          </svg>
-          <span class="btn-text">Comments</span>
-          <span class="count-pill" id="toolbar-comments-count">0</span>
-        </button>
+        <p class="compatibility">One-time purchase · Signed universal .dmg · macOS 14+ (Apple Silicon &amp; Intel)</p>
       </div>
-    </header>
 
-    <main class="workspace">
-      <section class="stage-area" aria-label="Design preview canvas">
-        <div class="single-stage" id="single-stage">
-          <div class="viewport-frame is-desktop" id="viewport-frame">
-            <div class="iframe-stage" id="iframe-stage">
-              <iframe
-                id="preview-iframe"
-                src="./v1/"
-                title="Design 1 preview"
-                allow="microphone"
-              ></iframe>
-
-              <div class="pins-layer" id="pins-layer" aria-label="Pinned comments"></div>
-
-              <div class="pin-overlay" id="pin-overlay" hidden>
-                <div class="pin-hint-badge">
-                  Click anywhere to pin a comment · <kbd>Esc</kbd> to exit
-                </div>
-              </div>
-
-              <div
-                class="pin-composer"
-                id="pin-composer"
-                role="dialog"
-                aria-label="New pinned comment"
-                hidden
-              >
-                <div class="pin-composer-header">
-                  <span class="pin-badge" id="pin-composer-badge">#1</span>
-                  <span class="pin-composer-meta" id="pin-composer-meta">Design 1</span>
-                </div>
-                <textarea
-                  id="pin-composer-input"
-                  rows="3"
-                  placeholder="Leave a note for this spot…"
-                ></textarea>
-                <div class="pin-composer-footer">
-                  <span class="shortcut-hint">⌘/Ctrl+Enter to save</span>
-                  <div class="pin-composer-actions">
-                    <button type="button" class="mini-btn" id="pin-cancel-btn">Cancel</button>
-                    <button type="button" class="mini-btn is-primary" id="pin-save-btn">Save</button>
-                  </div>
-                </div>
-              </div>
-            </div>
+      <div class="demo-stage" role="img" aria-label="Hold Right ⌘ to dictate directly into Terminal: Find the race in the worker pool, patch it, and run the focused tests.">
+        <div class="demo-window" aria-hidden="true">
+          <div class="title-bar">
+            <span class="window-lights"><i></i><i></i><i></i></span>
+            <span>~/projects/acme — zsh</span>
           </div>
+          <div class="terminal-body"><span class="terminal-text">Find the race in the worker pool, patch it, and run the focused tests.</span><span class="terminal-caret"></span></div>
         </div>
-
-        <div class="compare-stage" id="compare-stage" hidden aria-label="Compare all three designs">
-          <article class="compare-card" data-compare-design="v1">
-            <div class="compare-header">
-              <span class="compare-title">Design 1</span>
-              <div class="compare-actions">
-                <button
-                  type="button"
-                  class="icon-pill-btn fav-btn"
-                  data-vote-design="v1"
-                  aria-pressed="false"
-                  aria-label="Favorite Design 1"
-                  title="Favorite Design 1"
-                >
-                  <span class="fav-glyph">☆</span>
-                </button>
-                <button
-                  type="button"
-                  class="compare-count-pill"
-                  data-open-comments-for="v1"
-                  title="View comments for Design 1"
-                >
-                  0
-                </button>
-                <button type="button" class="mini-btn" data-focus-design="v1">Focus</button>
-                <a class="mini-btn" href="./v1/" target="_blank" rel="noopener noreferrer">Open ↗</a>
-              </div>
-            </div>
-            <div class="compare-viewport" data-scale-host="v1">
-              <iframe
-                src="./v1/"
-                title="Design 1 comparison preview"
-                loading="lazy"
-                allow="microphone"
-              ></iframe>
-            </div>
-          </article>
-
-          <article class="compare-card" data-compare-design="v2">
-            <div class="compare-header">
-              <span class="compare-title">Design 2</span>
-              <div class="compare-actions">
-                <button
-                  type="button"
-                  class="icon-pill-btn fav-btn"
-                  data-vote-design="v2"
-                  aria-pressed="false"
-                  aria-label="Favorite Design 2"
-                  title="Favorite Design 2"
-                >
-                  <span class="fav-glyph">☆</span>
-                </button>
-                <button
-                  type="button"
-                  class="compare-count-pill"
-                  data-open-comments-for="v2"
-                  title="View comments for Design 2"
-                >
-                  0
-                </button>
-                <button type="button" class="mini-btn" data-focus-design="v2">Focus</button>
-                <a class="mini-btn" href="./v2/" target="_blank" rel="noopener noreferrer">Open ↗</a>
-              </div>
-            </div>
-            <div class="compare-viewport" data-scale-host="v2">
-              <iframe
-                src="./v2/"
-                title="Design 2 comparison preview"
-                loading="lazy"
-                allow="microphone"
-              ></iframe>
-            </div>
-          </article>
-
-          <article class="compare-card" data-compare-design="v3">
-            <div class="compare-header">
-              <span class="compare-title">Design 3</span>
-              <div class="compare-actions">
-                <button
-                  type="button"
-                  class="icon-pill-btn fav-btn"
-                  data-vote-design="v3"
-                  aria-pressed="false"
-                  aria-label="Favorite Design 3"
-                  title="Favorite Design 3"
-                >
-                  <span class="fav-glyph">☆</span>
-                </button>
-                <button
-                  type="button"
-                  class="compare-count-pill"
-                  data-open-comments-for="v3"
-                  title="View comments for Design 3"
-                >
-                  0
-                </button>
-                <button type="button" class="mini-btn" data-focus-design="v3">Focus</button>
-                <a class="mini-btn" href="./v3/" target="_blank" rel="noopener noreferrer">Open ↗</a>
-              </div>
-            </div>
-            <div class="compare-viewport" data-scale-host="v3">
-              <iframe
-                src="./v3/"
-                title="Design 3 comparison preview"
-                loading="lazy"
-                allow="microphone"
-              ></iframe>
-            </div>
-          </article>
-        </div>
-      </section>
-
-      <aside
-        class="comments-sidebar"
-        id="comments-sidebar"
-        aria-label="Design review comments"
-      >
-        <div class="sidebar-header">
-          <div class="sidebar-title-group">
-            <h2 class="sidebar-title">Comments</h2>
-            <span class="sync-status" id="sync-status" title="Persistence status">
-              <span class="status-dot" aria-hidden="true"></span>
-              <span id="sync-status-label">Saved</span>
-            </span>
+        <div class="demo-hud" aria-hidden="true">
+          <div class="waveform">
+            <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+            <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+            <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
           </div>
-          <button
-            type="button"
-            class="icon-close-btn"
-            id="sidebar-close-btn"
-            aria-label="Collapse comments panel"
-            title="Collapse comments panel"
-          >
-            ×
-          </button>
+          <kbd class="demo-key">Right ⌘</kbd>
         </div>
+      </div>
+    </section>
 
-        <div class="segmented filter-tabs" role="tablist" aria-label="Filter comments">
-          <button
-            type="button"
-            class="seg-btn is-active"
-            role="tab"
-            aria-selected="true"
-            data-filter="design"
-            id="filter-design-btn"
-          >
-            This Design
-          </button>
-          <button
-            type="button"
-            class="seg-btn"
-            role="tab"
-            aria-selected="false"
-            data-filter="all"
-            id="filter-all-btn"
-          >
-            All (0)
-          </button>
-          <button
-            type="button"
-            class="seg-btn"
-            role="tab"
-            aria-selected="false"
-            data-filter="open"
-            id="filter-open-btn"
-          >
-            Open
-          </button>
-        </div>
+    <section class="app-compatibility shell" aria-labelledby="compatibility-heading">
+      <h2 id="compatibility-heading">Built for vibe coding in any Mac app.</h2>
+      <ul class="app-list" role="list">
+        <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v18M3 12h18M5.6 5.6l12.8 12.8m0-12.8L5.6 18.4M8.5 3.7l7 16.6m4.8-11.8-16.6 7"/></svg>Claude Code</li>
+        <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5a4.4 4.4 0 0 1 7.8-1 4.4 4.4 0 0 1 5 5.9 4.4 4.4 0 0 1-2.8 7.4 4.4 4.4 0 0 1-7.8 1.9 4.4 4.4 0 0 1-5.8-5.1A4.4 4.4 0 0 1 8 5Z"/><path d="m8 9 3 3-3 3m6 0h3"/></svg>Codex</li>
+        <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2.5 8.3 4.8v9.4L12 21.5l-8.3-4.8V7.3L12 2.5ZM3.7 7.3l8.3 4.8 8.3-4.8M12 12.1v9.4m8.3-14.2L3.7 16.7"/></svg>Cursor</li>
+        <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V9a8 8 0 0 1 16 0v10l-4-2-4 3-4-3-4 2Zm3.5-9 2.5 2-2.5 2m6.5 0h3"/></svg>Ghostty</li>
+        <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h14L10 20H3l8-11H5l2-5Z"/></svg>Warp</li>
+        <li><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m7.5 8 3.5 3.5L7.5 15m6 0H17"/></svg>iTerm2</li>
+        <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 4 3-2 8 6-2.5 3.5-2.5-2L7 21l-3-2 8-11-3-2V4Z"/></svg>Xcode</li>
+        <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m17 3 4 2v14l-4 2-8-7-4 3-2-2 4-3-4-3 2-2 4 3 8-7Zm0 4-5.5 5 5.5 5V7Z"/></svg>VS Code</li>
+        <li><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18M7 6.5h.1m3 0h.1m1 5v6m-2-6h4m-4 6h4"/></svg>Any Mac app</li>
+      </ul>
+    </section>
 
-        <form class="general-composer" id="general-composer">
-          <div class="composer-meta-row">
-            <label class="sr-only" for="general-design-select">Target design</label>
-            <select id="general-design-select" class="compact-select">
-              <option value="v1">Design 1</option>
-              <option value="v2">Design 2</option>
-              <option value="v3">Design 3</option>
-              <option value="general">General</option>
-            </select>
-            <label class="sr-only" for="author-input">Your name</label>
-            <input
-              id="author-input"
-              class="author-input"
-              type="text"
-              maxlength="80"
-              placeholder="Reviewer"
-              aria-label="Author name"
-            />
-          </div>
-          <textarea
-            id="general-comment-input"
-            rows="2"
-            placeholder="Write a general comment…"
-          ></textarea>
-          <div class="composer-footer">
-            <span class="shortcut-hint">⌘/Ctrl+Enter</span>
-            <button type="submit" class="mini-btn is-primary" id="general-submit-btn">
-              Post
-            </button>
-          </div>
-        </form>
+    <section class="features shell" id="features" aria-labelledby="features-heading">
+      <div class="section-heading">
+        <h2 id="features-heading">Your cursor. Your words.</h2>
+      </div>
+      <div class="feature-grid">
+        <article>
+          <span class="feature-icon" aria-hidden="true">›_</span>
+          <h3>Fast in any app.</h3>
+          <p>Speak specs, context, and instructions into coding agents, terminals, and editors faster than you can type. Your words land at the cursor and your clipboard stays intact.</p>
+        </article>
+        <article>
+          <span class="feature-icon waveform-icon" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>
+          <h3>100% on-device.</h3>
+          <p>Live streaming with Apple SpeechAnalyzer on Tahoe, prewarmed <code>whisper.cpp</code>, or NVIDIA Parakeet CoreML on Apple Silicon. Zero uploads, accounts, or tracking.</p>
+        </article>
+        <article>
+          <span class="feature-icon" aria-hidden="true">⌘</span>
+          <h3>No Accessibility grant.</h3>
+          <p>The native <code>RageDictationIM</code> keyboard input source handles Right ⌘ and typing through macOS InputMethodKit.</p>
+        </article>
+      </div>
+    </section>
 
-        <div class="comments-list" id="comments-list" role="list"></div>
-      </aside>
-    </main>
+    <section class="purchase shell" id="get" aria-labelledby="purchase-heading">
+      <article class="purchase-card">
+        <img src="./assets/rage-dictation.svg" alt="" width="76" height="76">
+        <h2 id="purchase-heading">Download Rage Dictation for Mac</h2>
+        <p class="purchase-price"><strong>$30</strong> <span>One time · Own it forever · No subscription</span></p>
+        <!-- Replace href with live Stripe Payment Link -->
+        <a class="button primary buy-button" href="https://ragedictation.com/checkout">
+          <svg class="download-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4m0-14v7m-3-3 3 3 3-3"/></svg>
+          Buy &amp; Download for Mac — $30
+        </a>
+        <ul class="purchase-meta" role="list">
+          <li><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="13" rx="2"/><path d="M8 21h8m-4-4v4"/></svg>macOS 14+</li>
+          <li><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/><rect x="10" y="10" width="4" height="4" rx=".5"/><path d="M9 3v3m6-3v3m-6 12v3m6-3v3M3 9h3m-3 6h3m12-6h3m-3 6h3"/></svg>Apple Silicon &amp; Intel</li>
+          <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v5c0 5 3 8 8 10 5-2 8-5 8-10V6l-8-3Zm-3 9 2 2 4-4"/></svg>Signed &amp; Notarized .dmg</li>
+          <li><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 12c-2-3.5-3.6-5-5.7-5a5 5 0 0 0 0 10c2.1 0 3.7-1.5 5.7-5Zm0 0c2-3.5 3.6-5 5.7-5a5 5 0 0 1 0 10c-2.1 0-3.7-1.5-5.7-5Z"/></svg>Lifetime license</li>
+        </ul>
+      </article>
+      <p class="source-note">Prefer to compile it yourself? <a href="https://github.com/pi0neerpat/rage-dictation">GitHub repository <span aria-hidden="true">↗</span></a></p>
+    </section>
+  </main>
 
-    <div class="sidebar-scrim" id="sidebar-scrim" hidden></div>
-    <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
-  </div>
-
-  <script type="module" src="./studio.js"></script>
+  <footer class="site-footer shell">
+    <a class="brand" href="#top"><img src="./assets/rage-dictation.svg" alt="" width="28" height="28"> Rage Dictation</a>
+    <a href="https://github.com/pi0neerpat/rage-dictation">GitHub <span aria-hidden="true">↗</span></a>
+  </footer>
 </body>
 </html>
