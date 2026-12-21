@@ -93,9 +93,9 @@ build_app() {
   if [[ -d $source_dir/Resources/Assets.xcassets ]]; then
     xcrun actool --compile "$bundle/Contents/Resources" --platform macosx --minimum-deployment-target 13.0 --app-icon AppIcon --output-partial-info-plist "$build/assetcatalog_generated_info.plist" "$source_dir/Resources/Assets.xcassets" >/dev/null
   else
-    cp "$source_dir/docs/rage-dictation.icns" "$bundle/Contents/Resources/AppIcon.icns"
+    cp "$source_dir/assets/rage-dictation.icns" "$bundle/Contents/Resources/AppIcon.icns"
   fi
-  cp "$source_dir/docs/rage-menu-template.tiff" "$bundle/Contents/Resources/"
+  cp "$source_dir/assets/rage-menu-template.tiff" "$bundle/Contents/Resources/"
   codesign --force --sign - "$bundle"
   codesign --verify --strict "$bundle"
 }

@@ -399,7 +399,7 @@ public enum InputMethodInstaller {
             return bundled
         }
         let cwd = URL(fileURLWithPath: FileManager.default.currentDirectoryPath, isDirectory: true)
-        let repoIcon = cwd.appendingPathComponent("docs/rage-menu-template.tiff")
+        let repoIcon = cwd.appendingPathComponent("assets/rage-menu-template.tiff")
         if FileManager.default.fileExists(atPath: repoIcon.path) {
             return repoIcon
         }

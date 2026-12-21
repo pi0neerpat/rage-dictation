@@ -1,9 +1,9 @@
 <p align="center">
-  <img src="docs/rage-hero.png" alt="A finger presses a glowing key, sending a lime audio waveform into the floating Rage Dictation pill." width="100%">
+  <img src="assets/rage-hero.png" alt="A finger presses a glowing key, sending a lime audio waveform into the floating Rage Dictation pill." width="100%">
 </p>
 
 <p align="center">
-  <img src="docs/rage-icon.png" alt="Rage Dictation app icon" width="96" />
+  <img src="assets/rage-icon.png" alt="Rage Dictation app icon" width="96" />
 </p>
 
 <h1 align="center">Rage Dictation</h1>
@@ -21,7 +21,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/rage-demo.gif" alt="Rage Dictation live demo — hold Right Command, waveform pulses below the terminal, words stream live at your cursor" width="760">
+  <img src="assets/rage-demo.gif" alt="Rage Dictation live demo — hold Right Command, waveform pulses below the terminal, words stream live at your cursor" width="760">
 </p>
 
 ## Get Rage Dictation

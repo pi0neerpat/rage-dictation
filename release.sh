@@ -92,7 +92,7 @@ xcrun actool Resources/Assets.xcassets \
     --minimum-deployment-target 13.0 \
     --app-icon AppIcon \
     --output-partial-info-plist "$work_dir/asset-info.plist"
-cp docs/rage-menu-template.tiff "$contents/Resources/"
+cp assets/rage-menu-template.tiff "$contents/Resources/"
 cp "$binary" "$contents/MacOS/$bundle_executable"
 if [[ -n ${im_binary:-} && -x $im_binary ]]; then
     cp "$im_binary" "$contents/MacOS/RageDictationIM"

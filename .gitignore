@@ -10,11 +10,5 @@
 dist/
 *.dmg
 
-# Internal project docs & notes (stay local; never pushed to GitHub)
-docs/*
-!docs/icons/
-!docs/rage-demo.gif
-!docs/rage-dictation.icns
-!docs/rage-hero.png
-!docs/rage-icon.png
-!docs/rage-menu-template.tiff
+# Internal project docs & notes (local-only; never pushed)
+docs/
