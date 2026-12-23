@@ -65,3 +65,35 @@ public struct OnboardingCaptureGate: Equatable, Sendable {
         activeTakeID = nil
     }
 }
+
+public struct OnboardingPracticeProgress: Equatable, Sendable {
+    public enum PromptStage: Equatable, Sendable {
+        case holdToTalk
+        case handsFree
+        case complete
+    }
+
+    public private(set) var completedHoldToTalk = false
+    public private(set) var completedHandsFree = false
+
+    public init() {}
+
+    public var isComplete: Bool {
+        completedHoldToTalk && completedHandsFree
+    }
+
+    public var promptStage: PromptStage {
+        if !completedHoldToTalk { return .holdToTalk }
+        if !completedHandsFree { return .handsFree }
+        return .complete
+    }
+
+    public mutating func recordCompletedTake(handsFree: Bool, text: String) {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        if handsFree {
+            completedHandsFree = true
+        } else {
+            completedHoldToTalk = true
+        }
+    }
+}

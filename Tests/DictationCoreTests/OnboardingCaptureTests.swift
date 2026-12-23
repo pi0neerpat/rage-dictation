@@ -123,4 +123,44 @@ final class OnboardingCaptureTests: XCTestCase {
         XCTAssertNil(gate.mode)
         XCTAssertNil(gate.activeTakeID)
     }
+
+    func testPracticeProgressTracksBothModesAndIgnoresEmptyText() {
+        var progress = OnboardingPracticeProgress()
+        XCTAssertEqual(progress.promptStage, .holdToTalk)
+        XCTAssertFalse(progress.isComplete)
+
+        progress.recordCompletedTake(handsFree: false, text: "")
+        progress.recordCompletedTake(handsFree: true, text: " \n\t")
+        XCTAssertFalse(progress.completedHoldToTalk)
+        XCTAssertFalse(progress.completedHandsFree)
+        XCTAssertEqual(progress.promptStage, .holdToTalk)
+
+        // Hold first, then hands-free
+        progress.recordCompletedTake(handsFree: false, text: "hello world")
+        XCTAssertTrue(progress.completedHoldToTalk)
+        XCTAssertFalse(progress.completedHandsFree)
+        XCTAssertFalse(progress.isComplete)
+        XCTAssertEqual(progress.promptStage, .handsFree)
+
+        progress.recordCompletedTake(handsFree: true, text: "hands free test")
+        XCTAssertTrue(progress.completedHandsFree)
+        XCTAssertTrue(progress.isComplete)
+        XCTAssertEqual(progress.promptStage, .complete)
+
+        // Repeated takes stay complete
+        progress.recordCompletedTake(handsFree: false, text: "again")
+        XCTAssertTrue(progress.isComplete)
+
+        // Hands-free first, then hold
+        var reversed = OnboardingPracticeProgress()
+        reversed.recordCompletedTake(handsFree: true, text: "first hands free")
+        XCTAssertFalse(reversed.completedHoldToTalk)
+        XCTAssertTrue(reversed.completedHandsFree)
+        XCTAssertFalse(reversed.isComplete)
+        XCTAssertEqual(reversed.promptStage, .holdToTalk)
+
+        reversed.recordCompletedTake(handsFree: false, text: "then hold")
+        XCTAssertTrue(reversed.isComplete)
+        XCTAssertEqual(reversed.promptStage, .complete)
+    }
 }

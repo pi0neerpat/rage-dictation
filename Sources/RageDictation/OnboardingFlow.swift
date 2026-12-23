@@ -1,4 +1,5 @@
 import AppKit
+import DictationCore
 import SwiftUI
 
 enum OnboardingStep: Int, CaseIterable, Equatable {
@@ -65,11 +66,13 @@ struct OnboardingFlowView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            chrome
-            Divider()
+            if isStandalone {
+                chrome
+                chromeSeparator
+            }
             if controller.setupStep != .intro && controller.setupStep != .ready {
                 stepper
-                Divider()
+                chromeSeparator
             }
 
             if controller.setupStep == .audio || controller.setupStep == .keyboard {
@@ -78,8 +81,7 @@ struct OnboardingFlowView: View {
                 GeometryReader { geometry in
                     ScrollView {
                         screen
-                            .padding(.horizontal, 24)
-                            .padding(.vertical, 20)
+                            .padding(screenPadding)
                             .frame(maxWidth: .infinity, minHeight: geometry.size.height)
                     }
                     .id(controller.setupStep)
@@ -87,6 +89,14 @@ struct OnboardingFlowView: View {
             }
         }
         .background(Color(nsColor: .windowBackgroundColor))
+        .overlay(alignment: .topTrailing) {
+            if !isStandalone && showSavedBadge && (controller.setupStep == .intro || controller.setupStep == .ready) {
+                savedBadge
+                    .padding(.top, 10)
+                    .padding(.trailing, 18)
+            }
+        }
+        .ignoresSafeArea(.container, edges: isStandalone ? .top : [])
         .onAppear { enter(controller.setupStep) }
         .onChange(of: controller.setupStep) { _, step in
             if step != .audio {
@@ -117,31 +127,57 @@ struct OnboardingFlowView: View {
         }
     }
 
+    private var screenPadding: EdgeInsets {
+        switch controller.setupStep {
+        case .intro:
+            return EdgeInsets(top: 20, leading: 24, bottom: 27, trailing: 24)
+        case .practice:
+            return EdgeInsets(top: 24, leading: 34, bottom: 24, trailing: 34)
+        default:
+            return EdgeInsets(top: 28, leading: 34, bottom: 30, trailing: 34)
+        }
+    }
+
+    private var chromeSeparator: some View {
+        Rectangle()
+            .fill(Color(nsColor: .separatorColor).opacity(0.45))
+            .frame(height: 1)
+    }
+
+    private var savedBadge: some View {
+        Label("Saved", systemImage: "checkmark")
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(Color(nsColor: .secondaryLabelColor))
+    }
+
     private var chrome: some View {
-        ZStack {
+        HStack(spacing: 0) {
+            Color.clear
+                .frame(minWidth: 78, maxWidth: .infinity, maxHeight: 1)
+
             HStack(spacing: 6) {
                 appIcon.frame(width: 20, height: 20)
                 Text("Rage Dictation")
                     .font(.system(size: 12, weight: .semibold))
             }
             .foregroundStyle(Color(nsColor: .labelColor))
+            .fixedSize()
 
-            HStack(spacing: 8) {
-                if !isStandalone && showSavedBadge {
-                    Label("Saved", systemImage: "checkmark")
-                }
-                Spacer()
+            HStack {
+                Spacer(minLength: 8)
                 if let version = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String,
                    !version.isEmpty {
-                    Text("v\(version)").monospacedDigit()
+                    Text("v\(version)")
+                        .font(.system(size: 11))
+                        .monospacedDigit()
+                        .foregroundStyle(Color(nsColor: .secondaryLabelColor))
                 }
             }
-            .font(.system(size: 11))
-            .foregroundStyle(Color(nsColor: .secondaryLabelColor))
+            .frame(minWidth: 78, maxWidth: .infinity)
         }
         .padding(.horizontal, 18)
-        .frame(height: 49)
-        .background(Color(nsColor: .controlBackgroundColor))
+        .frame(height: 52)
+        .background(Color(nsColor: .controlBackgroundColor).opacity(0.45))
     }
 
     private var appIcon: some View {
@@ -165,21 +201,35 @@ struct OnboardingFlowView: View {
             Button {
                 navigate(to: .intro)
             } label: {
-                Label("Intro", systemImage: "chevron.left")
+                HStack(spacing: 3) {
+                    Image(systemName: "chevron.left")
+                        .font(.system(size: 10.5, weight: .semibold))
+                    Text("Intro")
+                        .font(.system(size: 12, weight: .medium))
+                }
+                .foregroundStyle(Color.accentColor)
             }
-            .buttonStyle(.link)
+            .buttonStyle(.plain)
             .frame(maxWidth: .infinity, alignment: .leading)
 
             HStack(spacing: 5) {
                 stepPill(.audio, title: "Audio")
-                Text("·").accessibilityHidden(true)
+                Text("·")
+                    .foregroundStyle(Color(nsColor: .tertiaryLabelColor))
+                    .accessibilityHidden(true)
                 stepPill(.keyboard, title: "Keyboard")
-                Text("·").accessibilityHidden(true)
+                Text("·")
+                    .foregroundStyle(Color(nsColor: .tertiaryLabelColor))
+                    .accessibilityHidden(true)
                 stepPill(.practice, title: "Try It")
             }
-            .foregroundStyle(Color(nsColor: .secondaryLabelColor))
             .accessibilityElement(children: .contain)
             .accessibilityLabel("Setup steps")
+
+            if !isStandalone && showSavedBadge {
+                savedBadge
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+            }
         }
         .font(.system(size: 12))
         .padding(.horizontal, 22)
@@ -193,11 +243,14 @@ struct OnboardingFlowView: View {
             navigate(to: step)
         } label: {
             Text("\(step.rawValue) \(title)")
-                .fontWeight(selected ? .semibold : .medium)
+                .font(.system(size: 12, weight: .semibold))
                 .padding(.horizontal, 9)
                 .padding(.vertical, 5)
                 .foregroundStyle(selected ? Color.accentColor : Color(nsColor: .secondaryLabelColor))
-                .background(selected ? Color.accentColor.opacity(0.13) : .clear, in: Capsule())
+                .background(
+                    selected ? Color.accentColor.opacity(0.13) : .clear,
+                    in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                )
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
@@ -209,18 +262,18 @@ struct OnboardingFlowView: View {
     private var screen: some View {
         switch controller.setupStep {
         case .intro:
-            VStack(spacing: 20) {
+            VStack(spacing: 23) {
                 OnboardingLaunchFilm()
-                Text("Press. Speak. Rage.")
-                    .font(.system(size: 29, weight: .bold))
-                    .accessibilityAddTraits(.isHeader)
-                Button {
-                    navigate(to: .audio)
-                } label: {
-                    Text("Get Started").frame(minWidth: 120)
+                VStack(spacing: 18) {
+                    Text("Press. Speak. Rage.")
+                        .font(.system(size: 29, weight: .bold))
+                        .accessibilityAddTraits(.isHeader)
+                    Button("Get Started") {
+                        navigate(to: .audio)
+                    }
+                    .buttonStyle(OnboardingButtonStyle(.primary, large: true))
                 }
-                .controlSize(.large)
-                .buttonStyle(.borderedProminent)
+                .padding(.bottom, 4)
             }
         case .audio:
             OnboardingAudioView(
@@ -248,7 +301,10 @@ struct OnboardingFlowView: View {
     }
 
     private var practice: some View {
-        VStack(spacing: 9) {
+        VStack(spacing: 0) {
+            practiceChecklist
+                .padding(.bottom, 10)
+
             OnboardingTerminal(title: "~/projects/my-app — zsh", onClear: clearPractice) {
                 ScrollViewReader { proxy in
                     ScrollView {
@@ -273,20 +329,26 @@ struct OnboardingFlowView: View {
                         proxy.scrollTo("currentPrompt", anchor: .bottom)
                     }
                 }
-                .frame(height: 242)
+                .frame(height: 224)
             }
 
-            OnboardingWavePill(
-                phase: practiceState.phase,
-                samples: practiceState.samples,
-                reduceMotion: reduceMotion
-            )
-            .frame(height: 53)
+            ZStack {
+                Color.clear
+                if practiceState.phase != .idle {
+                    DictationWaveformPill(
+                        isHandsFree: practiceState.phase == .handsFree,
+                        isTranscribing: practiceState.phase == .transcribing,
+                        samples: practiceState.samples,
+                        reduceMotion: reduceMotion
+                    )
+                }
+            }
+            .frame(height: 60)
 
             practiceInstruction
                 .font(.system(size: 14))
                 .foregroundStyle(Color(nsColor: .secondaryLabelColor))
-                .frame(minHeight: 30)
+                .frame(minHeight: 34)
 
             if let error = practiceState.error {
                 HStack(spacing: 10) {
@@ -294,20 +356,44 @@ struct OnboardingFlowView: View {
                     Button("Retry") { armPractice() }.buttonStyle(.link)
                 }
                 .font(.callout)
+                .padding(.top, 4)
             }
 
             HStack {
                 Spacer()
-                if practiceState.committedPhrases.isEmpty {
-                    Button("Continue") { navigate(to: .ready) }
-                        .buttonStyle(.bordered)
-                } else {
-                    Button("Continue") { navigate(to: .ready) }
-                        .buttonStyle(.borderedProminent)
-                }
+                Button("Continue") { navigate(to: .ready) }
+                    .buttonStyle(OnboardingButtonStyle(practiceState.progress.isComplete ? .primary : .native))
+                    .disabled(!practiceState.progress.isComplete)
             }
-            .controlSize(.large)
+            .padding(.top, 23)
         }
+    }
+
+    private var practiceChecklist: some View {
+        HStack(spacing: 10) {
+            practiceModeChip("Hold to talk", complete: practiceState.progress.completedHoldToTalk)
+            practiceModeChip("Double-press hands-free", complete: practiceState.progress.completedHandsFree)
+            Spacer()
+        }
+    }
+
+    private func practiceModeChip(_ title: String, complete: Bool) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: complete ? "checkmark.circle.fill" : "circle")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(complete ? Color(nsColor: .systemGreen) : Color(nsColor: .tertiaryLabelColor))
+            Text(title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(complete ? Color(nsColor: .labelColor) : Color(nsColor: .secondaryLabelColor))
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(
+            complete ? Color(nsColor: .systemGreen).opacity(0.14) : Color(nsColor: .quaternaryLabelColor).opacity(0.25),
+            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+        )
+        .accessibilityElement(children: .combine)
+        .accessibilityValue(complete ? "Completed" : "Not completed")
     }
 
     private func terminalPrompt(_ text: String, cursor: Bool = false) -> some View {
@@ -332,42 +418,66 @@ struct OnboardingFlowView: View {
     }
 
     private var practiceInstruction: some View {
-        HStack(spacing: 4) {
-            if practiceState.phase == .idle { Text("Press") }
-            if practiceState.phase != .transcribing {
-                OnboardingKeycap(
-                    label: controller.hotkeyBinding.displayName,
-                    pressed: pointerDown || practiceState.phase == .hold,
-                    dark: false
-                )
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0)
-                        .onChanged { _ in pointerPressed() }
-                        .onEnded { _ in pointerReleased() }
-                )
-                .focusable()
-                .onKeyPress(.space, phases: [.down, .up]) { press in
-                    if press.phase == .down { pointerPressed() } else { pointerReleased() }
-                    return .handled
-                }
-                .accessibilityAddTraits(.isButton)
-                .accessibilityAction {
-                    pointerPressed()
-                    pointerReleased()
-                }
-            }
-
+        HStack(spacing: 5) {
             switch practiceState.phase {
-            case .idle:
-                Text("to talk, or double-tap for hands-free")
             case .hold:
+                if pointerDown {
+                    practiceKeycap
+                }
                 Text("Let go to finish")
             case .handsFree:
+                practiceKeycap
                 Button("Tap once to finish") { sendPractice(.finish) }
                     .buttonStyle(.link)
             case .transcribing:
-                Text("Finishing your dictation…")
+                Text("")
+                    .accessibilityHidden(true)
+            case .idle:
+                switch practiceState.progress.promptStage {
+                case .holdToTalk:
+                    Text("Press and hold")
+                    practiceKeycap
+                    Text("to talk")
+                case .handsFree:
+                    Text("Great job! Now double-press")
+                    practiceKeycap
+                    Text("for hands-free")
+                case .complete:
+                    Text("Great job! You've mastered both modes.")
+                }
+            }
+        }
+    }
+
+    private var practiceKeycap: some View {
+        OnboardingKeycap(
+            label: controller.hotkeyBinding.displayName,
+            pressed: pointerDown || practiceState.phase == .hold,
+            dark: false
+        )
+        .contentShape(Rectangle())
+        .gesture(
+            DragGesture(minimumDistance: 0)
+                .onChanged { _ in pointerPressed() }
+                .onEnded { _ in pointerReleased() }
+        )
+        .focusable()
+        .onKeyPress(.space, phases: [.down, .up]) { press in
+            if press.phase == .down { pointerPressed() } else { pointerReleased() }
+            return .handled
+        }
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel(controller.hotkeyBinding.displayName)
+        .accessibilityHint(practiceState.phase == .idle ? "Activates dictation practice" : "Finishes dictation practice")
+        .accessibilityAction {
+            switch practiceState.phase {
+            case .idle:
+                armPractice()
+                sendPractice(.press)
+            case .hold, .handsFree:
+                sendPractice(.finish)
+            case .transcribing:
+                break
             }
         }
     }
@@ -381,22 +491,21 @@ struct OnboardingFlowView: View {
                     Image(systemName: "checkmark")
                         .font(.system(size: 11, weight: .bold))
                         .foregroundStyle(.white)
-                        .frame(width: 23, height: 23)
-                        .background(Color(nsColor: .systemGreen), in: Circle())
+                        .frame(width: 24, height: 24)
+                        .background(Color(red: 0.145, green: 0.514, blue: 0.294), in: Circle())
                         .overlay(Circle().strokeBorder(Color(nsColor: .windowBackgroundColor), lineWidth: 2))
                         .accessibilityHidden(true)
                 }
-                .padding(.bottom, 7)
+                .padding(.bottom, 9)
 
-            Text("Ready to Rage.")
+            Text("Ready to Rage")
                 .font(.system(size: 30, weight: .bold))
                 .accessibilityAddTraits(.isHeader)
             Text("Close this window to get started.")
                 .foregroundStyle(Color(nsColor: .secondaryLabelColor))
             if !isStandalone {
                 Button("Done", action: onDone)
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.large)
+                    .buttonStyle(OnboardingButtonStyle(.primary))
                     .padding(.top, 6)
             }
         }
@@ -473,7 +582,7 @@ struct OnboardingFlowView: View {
 
     private func clearPractice() {
         cancelPractice()
-        practiceState = PracticeState()
+        practiceState.clearTranscript()
         armPractice()
     }
 
@@ -513,32 +622,29 @@ private struct PracticeState {
     var committedPhrases: [String] = []
     var liveText = ""
     var error: String?
-    private var committedThisTake: [String] = []
+    var progress = OnboardingPracticeProgress()
+    private var currentTakeHandsFree = false
+    private var activeTakeIndex: Int?
+    private var activeTakeSegments: [String] = []
 
     mutating func receive(_ event: OnboardingCaptureEvent) {
         switch event {
         case .listening(let handsFree):
             phase = handsFree ? .handsFree : .hold
+            currentTakeHandsFree = handsFree
             error = nil
         case .waveform(let samples):
             self.samples = samples
         case .volatile(let text):
             liveText = text
         case .committed(let text):
-            append(text)
+            mergeSegment(text)
             liveText = ""
         case .transcribing:
             phase = .transcribing
         case .finished(let text):
-            let final = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            let committed = committedThisTake.joined(separator: " ")
-            if committed.isEmpty {
-                append(final)
-            } else if final.hasPrefix(committed + " ") {
-                append(String(final.dropFirst(committed.count)))
-            } else if !committedThisTake.contains(final) && final != committed {
-                append(final)
-            }
+            let finalText = finalizeTake(text)
+            progress.recordCompletedTake(handsFree: currentTakeHandsFree, text: finalText)
             resetCapture()
         case .cancelled:
             resetCapture()
@@ -548,18 +654,168 @@ private struct PracticeState {
         }
     }
 
+    mutating func clearTranscript() {
+        committedPhrases = []
+        liveText = ""
+        activeTakeIndex = nil
+        activeTakeSegments = []
+    }
+
     mutating func resetCapture() {
         phase = .idle
         samples = []
         liveText = ""
-        committedThisTake = []
+        currentTakeHandsFree = false
+        activeTakeIndex = nil
+        activeTakeSegments = []
     }
 
-    private mutating func append(_ text: String) {
-        let phrase = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !phrase.isEmpty else { return }
-        committedPhrases.append(phrase)
-        committedThisTake.append(phrase)
+    private mutating func mergeSegment(_ raw: String) {
+        let piece = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !piece.isEmpty else { return }
+        if activeTakeSegments.last != piece {
+            activeTakeSegments.append(piece)
+        }
+        let joined = activeTakeSegments.joined(separator: " ")
+        if let index = activeTakeIndex, committedPhrases.indices.contains(index) {
+            committedPhrases[index] = joined
+        } else {
+            activeTakeIndex = committedPhrases.count
+            committedPhrases.append(joined)
+        }
+    }
+
+    private mutating func finalizeTake(_ raw: String) -> String {
+        let final = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let committed = activeTakeSegments.joined(separator: " ")
+        if !final.isEmpty {
+            if let index = activeTakeIndex, committedPhrases.indices.contains(index) {
+                if final.hasPrefix(committed) || final.count >= committed.count {
+                    committedPhrases[index] = final
+                    return final
+                }
+                return committed
+            }
+            activeTakeIndex = committedPhrases.count
+            activeTakeSegments = [final]
+            committedPhrases.append(final)
+            return final
+        }
+        return committed
+    }
+}
+
+enum OnboardingButtonVariant {
+    case primary
+    case native
+}
+
+struct OnboardingButtonStyle: ButtonStyle {
+    let variant: OnboardingButtonVariant
+    let large: Bool
+
+    init(_ variant: OnboardingButtonVariant, large: Bool = false) {
+        self.variant = variant
+        self.large = large
+    }
+
+    func makeBody(configuration: Configuration) -> some View {
+        OnboardingButtonBody(
+            configuration: configuration,
+            variant: variant,
+            large: large
+        )
+    }
+
+    private struct OnboardingButtonBody: View {
+        let configuration: Configuration
+        let variant: OnboardingButtonVariant
+        let large: Bool
+
+        @Environment(\.isEnabled) private var isEnabled
+        @Environment(\.colorScheme) private var colorScheme
+
+        var body: some View {
+            let cornerRadius: CGFloat = large ? 11 : 9
+            let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+            configuration.label
+                .font(.system(size: large ? 14 : 13, weight: .semibold))
+                .foregroundStyle(foregroundColor)
+                .padding(.horizontal, 15)
+                .padding(.vertical, 6)
+                .frame(minWidth: large ? 150 : 86, minHeight: large ? 39 : 34)
+                .background(backgroundView(shape: shape))
+                .overlay(borderView(shape: shape))
+                .shadow(
+                    color: shadowColor,
+                    radius: variant == .primary && isEnabled ? 2 : 1,
+                    x: 0,
+                    y: 1
+                )
+                .opacity(isEnabled ? 1 : 0.68)
+                .scaleEffect(configuration.isPressed && isEnabled ? 0.985 : 1)
+                .offset(y: configuration.isPressed && isEnabled ? 1 : 0)
+        }
+
+        private var foregroundColor: Color {
+            if !isEnabled { return Color(nsColor: .secondaryLabelColor) }
+            if variant == .primary { return .white }
+            return Color(nsColor: .labelColor)
+        }
+
+        @ViewBuilder
+        private func backgroundView(shape: RoundedRectangle) -> some View {
+            if !isEnabled {
+                shape.fill(colorScheme == .dark ? Color.white.opacity(0.065) : Color.black.opacity(0.048))
+            } else if variant == .primary {
+                shape.fill(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.086, green: 0.529, blue: 0.973),
+                            Color(red: 0.0, green: 0.384, blue: 0.831)
+                        ],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+            } else {
+                shape.fill(
+                    LinearGradient(
+                        colors: colorScheme == .dark
+                            ? [Color(red: 0.337, green: 0.345, blue: 0.376), Color(red: 0.294, green: 0.302, blue: 0.333)]
+                            : [Color.white, Color(red: 0.973, green: 0.973, blue: 0.980)],
+                        startPoint: .top,
+                        endPoint: .bottom
+                    )
+                )
+            }
+        }
+
+        @ViewBuilder
+        private func borderView(shape: RoundedRectangle) -> some View {
+            if !isEnabled {
+                shape.strokeBorder(Color(nsColor: .separatorColor).opacity(0.35), lineWidth: 1)
+            } else if variant == .primary {
+                ZStack {
+                    shape.strokeBorder(Color.black.opacity(0.13), lineWidth: 1)
+                    shape.inset(by: 0.75).strokeBorder(
+                        LinearGradient(colors: [Color.white.opacity(0.28), .clear], startPoint: .top, endPoint: .center),
+                        lineWidth: 1
+                    )
+                }
+            } else {
+                shape.strokeBorder(
+                    colorScheme == .dark ? Color.white.opacity(0.13) : Color.black.opacity(0.16),
+                    lineWidth: 1
+                )
+            }
+        }
+
+        private var shadowColor: Color {
+            guard isEnabled else { return .clear }
+            if variant == .primary { return Color(red: 0, green: 0.184, blue: 0.502).opacity(0.2) }
+            return Color.black.opacity(colorScheme == .dark ? 0.2 : 0.05)
+        }
     }
 }
 
@@ -632,37 +888,44 @@ private struct OnboardingKeycap: View {
     }
 }
 
-private struct OnboardingWavePill: View {
-    let phase: OnboardingWavePhase
+struct DictationWaveformPill: View {
+    let isHandsFree: Bool
+    let isTranscribing: Bool
     let samples: [Double]
     let reduceMotion: Bool
 
     var body: some View {
-        let tint = phase == .handsFree ? Color.green : .white
+        let activeHandsFree = isHandsFree && !isTranscribing
+        let barColor = activeHandsFree ? Color(nsColor: .systemGreen) : Color.white
         Group {
-            if phase == .transcribing {
+            if isTranscribing {
                 Text("Transcribing…")
                     .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(Color.white)
             } else {
                 HStack(spacing: 3) {
-                    ForEach(0..<24) { index in
-                        Capsule().frame(width: 3, height: barHeight(at: index))
+                    ForEach(0..<24, id: \.self) { index in
+                        RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                            .fill(barColor)
+                            .frame(width: 3, height: barHeight(at: index))
                     }
                 }
                 .accessibilityHidden(true)
             }
         }
-        .foregroundStyle(tint.opacity(phase == .idle ? 0.23 : 1))
         .frame(width: 168, height: 44)
-        .background(Color(white: 0.1).opacity(phase == .idle ? 0.52 : 0.92), in: Capsule())
+        .background(Color(nsColor: NSColor(calibratedWhite: 0.1, alpha: 0.88)), in: Capsule())
         .overlay {
-            Capsule().strokeBorder(tint.opacity(phase == .handsFree ? 0.9 : phase == .hold ? 0.72 : 0.1), lineWidth: 1.5)
+            if activeHandsFree {
+                Capsule()
+                    .strokeBorder(Color(nsColor: .systemGreen).opacity(0.9), lineWidth: 1.5)
+            }
         }
+        .shadow(color: .black.opacity(0.22), radius: 10, x: 0, y: 4)
         .animation(reduceMotion ? nil : .linear(duration: 0.07), value: samples)
     }
 
     private func barHeight(at index: Int) -> CGFloat {
-        guard phase != .idle else { return 2 }
         if reduceMotion {
             return 2 + 10 * sin(.pi * (Double(index) + 0.5) / 24)
         }
@@ -701,22 +964,20 @@ private struct OnboardingLaunchFilm: View {
 
         return VStack(spacing: 0) {
             OnboardingTerminal(title: "~/projects/acme — zsh") {
-                HStack(alignment: .firstTextBaseline, spacing: 7) {
-                    Text("❯").foregroundStyle(onboardingLime)
-                    Text(prompt)
-                }
-                .opacity(min(1, (8 - time) / 0.4))
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .padding(.horizontal, 21)
-                .padding(.vertical, 17)
+                Text(prompt)
+                    .opacity(min(1, (8 - time) / 0.4))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                    .padding(.horizontal, 21)
+                    .padding(.vertical, 17)
             }
             .frame(maxWidth: 630)
 
             ZStack {
                 Color.clear
                 if holding || transcribing {
-                    OnboardingWavePill(
-                        phase: holding ? .hold : .transcribing,
+                    DictationWaveformPill(
+                        isHandsFree: false,
+                        isTranscribing: transcribing,
                         samples: holding ? filmSamples(at: time) : [],
                         reduceMotion: false
                     )
@@ -727,7 +988,7 @@ private struct OnboardingLaunchFilm: View {
         .padding(.top, 20)
         .padding(.horizontal, 24)
         .frame(maxWidth: .infinity)
-        .frame(height: 306)
+        .frame(height: 320)
         .background {
             RadialGradient(
                 colors: [Color(red: 0.13, green: 0.20, blue: 0.16), Color(red: 0.06, green: 0.09, blue: 0.11)],

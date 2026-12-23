@@ -17,7 +17,7 @@ struct LicenseFeedback: Equatable {
 private enum Layout {
     static let settingsSize = NSSize(width: 620, height: 600)
     static let settingsMinSize = NSSize(width: 580, height: 540)
-    static let onboardingSize = NSSize(width: 856, height: 600)
+    static let onboardingSize = NSSize(width: 856, height: 616)
     static let groupCornerRadius: CGFloat = 10
     static let borderOpacity: Double = 0.65
 }
@@ -42,6 +42,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
     @Published var setupStep: OnboardingStep = .intro
     @Published var showAccessibilityBackup: Bool = false
     @Published var setupFocusToken = 0
+    @Published var passedAudioPreviewEngine: SpeechEngine? = nil
+    @Published var passedAudioPreviewTranscript: String = ""
     @Published var updateResult: UpdateCheckResult?
     @Published var isCheckingForUpdates = false
     @Published var finderError: String?
@@ -65,7 +67,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
     let cancel: () -> Void
     let delete: (String) -> Void
     let onPermissionsUpdated: () -> Void
-    let selectEngine: (SpeechEngine) -> Void
+    private let selectEngineCallback: (SpeechEngine) -> Void
     let selectTextInsertionMode: (TextInsertionMode) -> Void
     let setHotkey: (HotkeyBinding) -> Void
     let setRecordingHotkey: (Bool) -> Void
@@ -100,7 +102,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
         self.cancel = cancel
         self.delete = delete
         self.onPermissionsUpdated = onPermissionsUpdated
-        self.selectEngine = selectEngine
+        self.selectEngineCallback = selectEngine
         self.selectTextInsertionMode = selectTextInsertionMode
         self.setHotkey = setHotkey
         self.setRecordingHotkey = setRecordingHotkey
@@ -184,25 +186,31 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
         if let existing = onboardingWindow {
             window = existing
         } else {
-            let styleMask: NSWindow.StyleMask = [.titled, .closable]
+            let styleMask: NSWindow.StyleMask = [.titled, .closable, .fullSizeContentView]
             let visibleFrame = NSScreen.main?.visibleFrame
             let targetSize = Layout.onboardingSize
-            let availableSize = visibleFrame.map {
-                NSWindow.contentRect(forFrameRect: $0, styleMask: styleMask).size
-            } ?? targetSize
-            let contentSize = NSSize(
-                width: min(targetSize.width, availableSize.width),
-                height: min(targetSize.height, availableSize.height)
+            let windowSize = NSSize(
+                width: min(targetSize.width, visibleFrame?.width ?? targetSize.width),
+                height: min(targetSize.height, visibleFrame?.height ?? targetSize.height)
             )
             let created = NSWindow(
-                contentRect: NSRect(origin: .zero, size: contentSize),
+                contentRect: NSRect(origin: .zero, size: windowSize),
                 styleMask: styleMask,
                 backing: .buffered,
                 defer: false
             )
-            created.title = "Welcome to Rage Dictation"
-            created.contentMinSize = contentSize
-            created.contentMaxSize = contentSize
+            created.title = "Rage Dictation"
+            created.titleVisibility = .hidden
+            created.titlebarAppearsTransparent = true
+            created.isMovableByWindowBackground = true
+            let toolbar = NSToolbar(identifier: "OnboardingChrome")
+            toolbar.showsBaselineSeparator = false
+            created.toolbar = toolbar
+            created.toolbarStyle = .unified
+            created.contentMinSize = windowSize
+            created.contentMaxSize = windowSize
+            created.minSize = windowSize
+            created.maxSize = windowSize
             created.isReleasedWhenClosed = false
             created.collectionBehavior.insert(.moveToActiveSpace)
             created.delegate = self
@@ -213,10 +221,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
                     onDone: { [weak self] in self?.finishOnboarding() }
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .ignoresSafeArea(.container, edges: .top)
             )
             hosting.sizingOptions = []
             created.contentViewController = hosting
-            created.setContentSize(contentSize)
+            created.setContentSize(windowSize)
+            created.makeFirstResponder(nil)
             if let visibleFrame {
                 created.setFrameOrigin(NSPoint(
                     x: visibleFrame.midX - created.frame.width / 2,
@@ -272,12 +282,22 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
         self.hotkeyBinding = hotkeyBinding
         if self.speechEngine != speechEngine {
             enginePrepareError = nil
+            passedAudioPreviewEngine = nil
+            passedAudioPreviewTranscript = ""
             self.speechEngine = speechEngine
         }
         self.textInsertionMode = textInsertionMode
         self.licenseState = licenseState
         self.licenseFeedback = licenseFeedback
         refreshInputMethodStatus()
+    }
+
+    func selectEngine(_ engine: SpeechEngine) {
+        if engine != speechEngine {
+            passedAudioPreviewEngine = nil
+            passedAudioPreviewTranscript = ""
+        }
+        selectEngineCallback(engine)
     }
 
     func refreshInputMethodStatus() {
