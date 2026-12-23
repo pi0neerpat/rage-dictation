@@ -148,13 +148,6 @@ struct RageDictation {
 MainActor.assumeIsolated { RageDictation.main() }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
-    private struct OnboardingCapture {
-        let id: UUID
-        let isPreview: Bool
-        let sink: OnboardingCaptureSink
-        var takeID: UInt64?
-    }
-
     private let defaults: UserDefaults = {
         if let index = CommandLine.arguments.firstIndex(of: "--defaults-suite"), index + 1 < CommandLine.arguments.count,
            let suite = UserDefaults(suiteName: CommandLine.arguments[index + 1]) { return suite }
@@ -193,10 +186,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var isRecording = false
     private var isHandsFree = false
     private var activeTakeID: UInt64 = 0
-    private var onboardingCapture: OnboardingCapture?
+    private var onboardingGate = OnboardingCaptureGate()
+    private var onboardingCaptureSink: OnboardingCaptureSink?
     private var previewStop: DispatchWorkItem?
     private var hotkeyGeneration: UInt64 = 0
-    private var completedPracticeTrialHook = false
     private var hotkeyState = HotkeyStateMachine()
     private lazy var hotkeyBinding = HotkeyBinding.load(from: defaults)
     private var isRecordingHotkey = false
@@ -314,7 +307,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(NSMenuItem(title: "⚠️ Grant Accessibility to Type — Open Settings", action: #selector(openAccessibilitySettings), keyEquivalent: ""))
             menu.addItem(.separator())
         }
-        if isHandsFree && onboardingCapture == nil {
+        if isHandsFree && onboardingGate.sessionID == nil {
             menu.addItem(NSMenuItem(title: "Stop Hands-Free Recording", action: #selector(stopHandsFreeFromMenu), keyEquivalent: ""))
             menu.addItem(.separator())
         }
@@ -399,13 +392,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func updateStatusButton() {
         guard let button = item?.button else { return }
-        let showsHandsFree = isHandsFree && onboardingCapture == nil
+        let showsHandsFree = isHandsFree && onboardingGate.sessionID == nil
         button.toolTip = showsHandsFree ? "Rage Dictation — Hands-Free Listening (tap \(hotkeyBinding.displayName) to stop)" : "Rage Dictation"
         button.contentTintColor = showsHandsFree ? NSColor.systemGreen : nil
     }
 
     @objc private func stopHandsFreeFromMenu() {
-        guard onboardingCapture == nil else { return }
+        guard onboardingGate.sessionID == nil else { return }
         resetHotkeyState()
         endRecording()
     }
@@ -682,7 +675,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func handleIMHotkeyNotification(_ notification: Notification) {
-        guard onboardingCapture == nil, eventTap == nil, !isRecordingHotkey, !NSApp.isActive, !CGPreflightListenEventAccess(),
+        guard onboardingGate.sessionID == nil, eventTap == nil, !isRecordingHotkey, !NSApp.isActive, !CGPreflightListenEventAccess(),
               let parsed = InputMethodHotkeyNotification.parse(notification.userInfo) else {
             return
         }
@@ -890,8 +883,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private var acceptsCaptureHotkeys: Bool {
-        guard let capture = onboardingCapture else { return true }
-        return !capture.isPreview && (capture.takeID == nil || isRecording)
+        guard onboardingGate.sessionID != nil else { return true }
+        return onboardingGate.mode == .practice && (onboardingGate.activeTakeID == nil || (isRecording && routesToOnboarding(activeTakeID)))
     }
 
     private func resetHotkeyState() {
@@ -904,7 +897,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         switch command {
         case .startPreview, .armPractice:
             guard let sink else { return }
-            if onboardingCapture != nil {
+            if onboardingGate.sessionID != nil {
                 let expectedGeneration = hotkeyGeneration &+ 1
                 endOnboardingCapture(.cancelled, keepPracticeArmed: false)
                 guard hotkeyGeneration == expectedGeneration else { return }
@@ -922,13 +915,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 sink(.failed("Your trial has expired. Activate a license to use dictation."))
                 return
             }
-            onboardingCapture = OnboardingCapture(id: id, isPreview: command == .startPreview, sink: sink)
+            onboardingGate.arm(id: id, mode: command == .startPreview ? .preview : .practice)
+            onboardingCaptureSink = sink
             if command == .startPreview { beginRecording() }
         case .cancel:
-            guard onboardingCapture != nil else { return } // windowWillClose sends a fresh UUID for either window, so cancel any active or armed onboarding capture and leave normal dictation alone.
+            guard onboardingGate.acceptsCommand(id: id, isCancel: true) else { return }
             endOnboardingCapture(.cancelled, keepPracticeArmed: false)
         case .press, .release, .finish:
-            guard let capture = onboardingCapture, capture.id == id, !capture.isPreview, acceptsCaptureHotkeys else { return }
+            guard onboardingGate.acceptsCommand(id: id, isCancel: false), acceptsCaptureHotkeys else { return }
             let now = ProcessInfo.processInfo.systemUptime
             switch command {
             case .press:
@@ -942,29 +936,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func routesToOnboarding(_ takeID: UInt64) -> Bool {
+        onboardingGate.outputRoute(activeTakeID: activeTakeID, takeID: takeID) == .localOnly
+    }
+
     private func sendOnboardingEvent(_ event: OnboardingCaptureEvent, takeID: UInt64) {
-        guard activeTakeID == takeID, let capture = onboardingCapture, capture.takeID == takeID else { return }
-        MainActor.assumeIsolated { capture.sink(event) }
+        guard onboardingGate.acceptsEvent(activeTakeID: activeTakeID, eventTakeID: takeID),
+              let sink = onboardingCaptureSink else { return }
+        MainActor.assumeIsolated { sink(event) }
     }
 
     private func endOnboardingCapture(_ event: OnboardingCaptureEvent, keepPracticeArmed: Bool) {
-        guard let capture = onboardingCapture else { return }
+        guard let sink = onboardingCaptureSink else { return }
         previewStop?.cancel()
         previewStop = nil
-        if capture.takeID != nil { discardTake() }
-        if keepPracticeArmed && !capture.isPreview {
-            onboardingCapture?.takeID = nil
-        } else {
-            onboardingCapture = nil
+        if onboardingGate.activeTakeID != nil { discardTake() }
+        onboardingGate.endTake(keepPracticeArmed: keepPracticeArmed)
+        if onboardingGate.sessionID == nil {
+            onboardingCaptureSink = nil
             resetHotkeyState()
         }
-        MainActor.assumeIsolated { capture.sink(event) }
+        MainActor.assumeIsolated { sink(event) }
     }
 
     private func beginRecording(handsFree: Bool = false) {
         guard !isRecording else { return }
         guard licenseManager.canDictate else {
-            if onboardingCapture != nil {
+            if onboardingGate.sessionID != nil {
                 endOnboardingCapture(.failed("Your trial has expired. Activate a license to use dictation."), keepPracticeArmed: false)
             } else {
                 resetHotkeyState()
@@ -972,26 +970,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
-        guard onboardingCapture?.takeID == nil else { return }
-        activeTakeID &+= 1
-        let takeID = activeTakeID
+        let takeID = activeTakeID &+ 1
+        if onboardingGate.sessionID != nil && !onboardingGate.beginTake(takeID: takeID) { return }
+        activeTakeID = takeID
         if let previous = speechStreamSession {
             speechStreamSession = nil
             Task { await previous.cancel() }
         }
-        onboardingCapture?.takeID = takeID
         isRecording = true
         isHandsFree = handsFree
         takeModel = model
         takeEngine = speechEngine
-        takeStreaming = takeEngine.supportsStreaming && (onboardingCapture?.isPreview == true || handsFree || streaming)
+        takeStreaming = takeEngine.supportsStreaming && (onboardingGate.mode == .preview || handsFree || streaming)
         captureLock.lock()
         captureWorkID = takeID
         samples.removeAll(keepingCapacity: true)
         sampleBaseFrame = 0
         takeHasVoice = false
         captureLock.unlock()
-        if onboardingCapture != nil {
+        if onboardingGate.sessionID != nil {
             let engineStatus = Transcriber.engineStatus(for: takeEngine, stateDirectory: stateDirectory)
             if takeEngine == .whisperCpp && !ModelCatalog.isInstalled(name: takeModel, modelsDir: modelsDirectory) {
                 failTake("Could not start dictation", detail: "Download a whisper.cpp model to use dictation.", takeID: takeID)
@@ -1029,7 +1026,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func startAudioQueue(takeID: UInt64, handsFree: Bool) {
-        let isOnboardingTake = onboardingCapture?.takeID == takeID
+        let isOnboardingTake = routesToOnboarding(takeID)
         do {
             var format = AudioStreamBasicDescription(mSampleRate: defaultInputSampleRate(),
                 mFormatID: kAudioFormatLinearPCM,
@@ -1059,7 +1056,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                             onVolatile: { [weak self] text in
                                 DispatchQueue.main.async {
                                     guard let self, self.activeTakeID == takeID else { return }
-                                    if self.onboardingCapture?.takeID == takeID {
+                                    if self.routesToOnboarding(takeID) {
                                         self.sendOnboardingEvent(.volatile(text), takeID: takeID)
                                     } else {
                                         self.updateVolatileText(text)
@@ -1153,12 +1150,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             let started = AudioQueueStart(queue, nil)
             guard started == noErr else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(started)) }
-            if let capture = onboardingCapture, capture.takeID == takeID {
-                if capture.isPreview {
-                    let id = capture.id
+            if isOnboardingTake {
+                if onboardingGate.mode == .preview {
+                    let sessionID = onboardingGate.sessionID
                     let stop = DispatchWorkItem { [weak self] in
-                        guard let self, self.onboardingCapture?.id == id,
-                              self.onboardingCapture?.takeID == takeID, self.activeTakeID == takeID else { return }
+                        guard let self, self.onboardingGate.sessionID == sessionID,
+                              self.onboardingGate.acceptsEvent(activeTakeID: self.activeTakeID, eventTakeID: takeID) else { return }
                         self.endRecording()
                     }
                     previewStop = stop
@@ -1179,7 +1176,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func cancelQuickTap() {
         guard isRecording else { return }
-        if onboardingCapture?.takeID == activeTakeID {
+        if routesToOnboarding(activeTakeID) {
             endOnboardingCapture(.cancelled, keepPracticeArmed: true)
             return
         }
@@ -1231,7 +1228,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func endRecording() {
         guard isRecording else { return }
         let takeID = activeTakeID
-        let isOnboardingTake = onboardingCapture?.takeID == takeID
+        let isOnboardingTake = routesToOnboarding(takeID)
         isRecording = false
         isHandsFree = false
         previewStop?.cancel()
@@ -1277,7 +1274,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             showPanel("Transcribing…", handsFree: false)
         }
         if let liveSession {
-            Task { [weak self] in
+            Task { @MainActor [weak self] in
                 guard self?.hasCaptureWork(takeID) == true else { return }
                 do {
                     let wholeTake = try await liveSession.finish()
@@ -1325,7 +1322,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func publishCommittedText(_ piece: String, takeID: UInt64) {
         guard activeTakeID == takeID else { return }
-        if onboardingCapture?.takeID == takeID {
+        if routesToOnboarding(takeID) {
             if !piece.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 sendOnboardingEvent(.committed(piece), takeID: takeID)
             }
@@ -1336,10 +1333,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func completeTake(_ text: String, takeID: UInt64, elapsed: TimeInterval? = nil) {
         guard activeTakeID == takeID else { return }
-        if let capture = onboardingCapture, capture.takeID == takeID {
+        if routesToOnboarding(takeID) {
             let transcript = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !capture.isPreview && !completedPracticeTrialHook && !transcript.isEmpty {
-                completedPracticeTrialHook = true
+            if onboardingGate.shouldRecordTrialCompletion(takeID: takeID, transcript: transcript) {
                 MainActor.assumeIsolated { recordCompletedTake(text: transcript) }
             }
             endOnboardingCapture(.finished(transcript), keepPracticeArmed: true)
@@ -1354,7 +1350,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func failTake(_ title: String, detail: String, takeID: UInt64) {
         guard activeTakeID == takeID else { return }
-        if onboardingCapture?.takeID == takeID {
+        if routesToOnboarding(takeID) {
             endOnboardingCapture(.failed("\(title): \(detail)"), keepPracticeArmed: false)
         } else {
             showError(title, detail: detail)

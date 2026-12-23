@@ -240,7 +240,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
         stopRecordingShortcut()
         let closingWindow = notification.object as? NSWindow
         if let closingWindow, closingWindow === onboardingWindow || closingWindow === window {
-            onboardingCapture(UUID(), .cancel, nil)
+            onboardingCapture(OnboardingCaptureGate.cancelAllID, .cancel, nil)
         }
         if closingWindow === onboardingWindow {
             if suppressOnboardingCompletionOnClose {
@@ -319,7 +319,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
     }
 
     var isEnginePreferencePristine: Bool {
-        UserDefaults.standard.object(forKey: SpeechEngine.defaultsKey) == nil
+        defaults.object(forKey: SpeechEngine.defaultsKey) == nil
     }
 
     var isSelectedWhisperModelReady: Bool {
