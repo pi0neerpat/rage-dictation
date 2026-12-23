@@ -107,11 +107,17 @@ notarize() {
 }
 
 if $signed; then
+    if [[ -f "$contents/MacOS/RageDictationIM" ]]; then
+        codesign --force --sign "$APPLE_IDENTITY" --options runtime --timestamp "$contents/MacOS/RageDictationIM"
+    fi
     codesign --force --sign "$APPLE_IDENTITY" --options runtime --timestamp \
         --entitlements "$SCRIPT_DIR/entitlements.plist" "$APP_DIR"
     ditto -c -k --keepParent "$APP_DIR" "$work_dir/app.zip"
     notarize "$work_dir/app.zip" "$APP_DIR"
 else
+    if [[ -f "$contents/MacOS/RageDictationIM" ]]; then
+        codesign --force --sign - "$contents/MacOS/RageDictationIM"
+    fi
     codesign --force --sign - --entitlements "$SCRIPT_DIR/entitlements.plist" "$APP_DIR"
 fi
 codesign --verify --deep --strict --verbose=2 "$APP_DIR"
