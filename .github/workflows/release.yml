@@ -26,6 +26,9 @@ jobs:
       - name: Run Swift tests
         run: swift test
 
+      - name: Run commercial Swift tests
+        run: swift test -Xswiftc -DRAGE_COMMERCIAL_BUILD
+
       - name: Import Developer ID certificate
         shell: bash
         env:
@@ -90,6 +93,7 @@ jobs:
           spctl -a -t open --context context:primary-signature -v "$DMG"
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
 
+      # The runtime trial gate allows public hosting of the signed .dmg without paywalled URLs.
       - name: Create or update draft release
         shell: bash
         env:

@@ -56,12 +56,13 @@ DMG_PATH="$DIST_DIR/Rage-Dictation-$version.dmg"
 work_dir=$(mktemp -d "${TMPDIR:-/tmp}/rage-release.XXXXXX")
 trap 'rm -rf "$work_dir"' EXIT
 
+swift_build_flags=(-c release -Xswiftc -DRAGE_COMMERCIAL_BUILD)
 echo "Building $bundle_identifier $version ($arch)"
 if [[ $arch == universal ]]; then
-    swift build -c release --arch arm64
-    arm64_dir=$(swift build -c release --arch arm64 --show-bin-path)
-    swift build -c release --arch x86_64
-    x86_64_dir=$(swift build -c release --arch x86_64 --show-bin-path)
+    swift build "${swift_build_flags[@]}" --arch arm64
+    arm64_dir=$(swift build "${swift_build_flags[@]}" --arch arm64 --show-bin-path)
+    swift build "${swift_build_flags[@]}" --arch x86_64
+    x86_64_dir=$(swift build "${swift_build_flags[@]}" --arch x86_64 --show-bin-path)
     lipo -create "$arm64_dir/RageDictation" "$x86_64_dir/RageDictation" -output "$work_dir/RageDictation"
     binary="$work_dir/RageDictation"
     if [[ -x "$arm64_dir/RageDictationIM" && -x "$x86_64_dir/RageDictationIM" ]]; then
@@ -71,8 +72,8 @@ if [[ $arch == universal ]]; then
         im_binary=
     fi
 else
-    swift build -c release
-    bin_dir=$(swift build -c release --show-bin-path)
+    swift build "${swift_build_flags[@]}"
+    bin_dir=$(swift build "${swift_build_flags[@]}" --show-bin-path)
     binary="$bin_dir/RageDictation"
     im_binary="$bin_dir/RageDictationIM"
 fi

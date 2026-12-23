@@ -153,6 +153,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
            let suite = UserDefaults(suiteName: CommandLine.arguments[index + 1]) { return suite }
         return .standard
     }()
+    private lazy var licenseManager = LicenseManager(defaults: defaults)
+    private var licenseFeedback: LicenseFeedback?
     private var item: NSStatusItem!
     private let statusMenu = NSMenu()
     private var monitors: [Any] = []
@@ -228,9 +230,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         updateVMBridge()
         if CommandLine.arguments.contains("--onboarding") || !defaults.bool(forKey: "hasCompletedOnboarding") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-                self?.showOnboarding()
+                guard let self else { return }
+                if self.licenseFeedback != nil,
+                   self.settingsWindowController?.selectedTab == .about,
+                   self.settingsWindowController?.window?.isVisible == true { return }
+                self.showOnboarding()
             }
         }
+    }
+
+    @MainActor
+    func application(_ application: NSApplication, open urls: [URL]) {
+        if let key = urls.compactMap(LicenseManager.extractLicenseKey(from:)).first {
+            activateLicense(key)
+        } else {
+            licenseFeedback = LicenseFeedback(message: "Invalid activation link.", isError: true)
+            refreshModelControls()
+        }
+        showSettings(.about)
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -263,6 +280,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func populateMenu(_ menu: NSMenu) {
         menu.removeAllItems()
         modelMenuItems.removeAll(keepingCapacity: true)
+        let trialTitle: String?
+        switch licenseManager.currentState() {
+        case .unlicensedSourceBuild, .licensed:
+            trialTitle = nil
+        case .trialNotStarted(let trialDays):
+            trialTitle = "Free Trial: \(trialDays) days — Activate License…"
+        case .trialActive(let daysRemaining, _):
+            trialTitle = "Trial: \(daysRemaining) day\(daysRemaining == 1 ? "" : "s") left — Activate License…"
+        case .trialExpired:
+            trialTitle = "Trial Expired — Activate License…"
+        }
+        if let trialTitle {
+            let trialItem = NSMenuItem(title: trialTitle, action: #selector(openLicenseSettings), keyEquivalent: "")
+            trialItem.target = self
+            menu.addItem(trialItem)
+            menu.addItem(.separator())
+        }
         if textInsertionMode == .accessibility && !AXIsProcessTrusted() {
             menu.addItem(NSMenuItem(title: "⚠️ Grant Accessibility to Type — Open Settings", action: #selector(openAccessibilitySettings), keyEquivalent: ""))
             menu.addItem(.separator())
@@ -416,6 +450,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         showSettings(tab)
     }
 
+    @MainActor @objc private func openLicenseSettings() {
+        showSettings(.about)
+    }
+
+    @MainActor
+    private func activateLicense(_ key: String) {
+        do {
+            let payload = try licenseManager.activate(key: key)
+            licenseFeedback = LicenseFeedback(message: "License activated for \(payload.email).", isError: false)
+        } catch {
+            licenseFeedback = LicenseFeedback(message: error.localizedDescription, isError: true)
+        }
+        refreshModelControls()
+    }
+
+    @MainActor
+    private func deactivateLicense() {
+        licenseManager.deactivate()
+        licenseFeedback = nil
+        refreshModelControls()
+    }
+
+    @MainActor
+    private func buyLicense() {
+        NSWorkspace.shared.open(URL(string: "https://ragedictation.com/checkout")!)
+    }
+
     @MainActor
     private func ensureSettingsController() -> SettingsWindowController {
         if let existing = settingsWindowController { return existing }
@@ -438,7 +499,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.hotkeyState.reset()
                     self.endRecording()
                 }
-            }
+            },
+            onActivateLicense: { [weak self] in self?.activateLicense($0) },
+            onDeactivateLicense: { [weak self] in self?.deactivateLicense() },
+            onBuyLicense: { [weak self] in self?.buyLicense() }
         )
         settingsWindowController = controller
         return controller
@@ -467,7 +531,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             downloadError: downloadError,
             hotkeyBinding: hotkeyBinding,
             speechEngine: speechEngine,
-            textInsertionMode: textInsertionMode
+            textInsertionMode: textInsertionMode,
+            licenseState: licenseManager.currentState(),
+            licenseFeedback: licenseFeedback
         )
     }
 
@@ -804,6 +870,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func beginRecording(handsFree: Bool = false) {
         guard !isRecording else { return }
+        guard licenseManager.canDictate else {
+            hotkeyState.reset()
+            MainActor.assumeIsolated { showSettings(.about) }
+            return
+        }
         activeTakeID &+= 1
         let takeID = activeTakeID
         isRecording = true
@@ -1017,6 +1088,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         self.clearVolatileText()
                         let finalText = wholeTake.isEmpty ? self.transcript.joined(separator: " ") : wholeTake
                         self.copyTake(finalText)
+                        self.recordCompletedTake(text: finalText)
                         self.defaults.set(String(format: "%.1f s", Date().timeIntervalSince(self.releasedAt ?? Date())), forKey: "last")
                         self.panel?.orderOut(nil)
                         self.refreshMenu()
@@ -1037,6 +1109,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     guard self.activeTakeID == takeID else { return }
                     let wholeTake = self.transcript.joined(separator: " ")
                     self.copyTake(wholeTake)
+                    self.recordCompletedTake(text: wholeTake)
                     self.defaults.set(String(format: "%.1f s", Date().timeIntervalSince(self.releasedAt ?? Date())), forKey: "last")
                     self.panel?.orderOut(nil)
                     self.refreshMenu()
@@ -1052,6 +1125,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         self.transcript = result.text.isEmpty ? [] : [result.text]
                         self.insertFinalText(result.text)
                         self.copyTake(result.text)
+                        self.recordCompletedTake(text: result.text)
                         self.panel?.orderOut(nil)
                         self.refreshMenu()
                     }
@@ -1064,6 +1138,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     }
                 }
             }
+        }
+    }
+
+    @MainActor
+    private func recordCompletedTake(text: String) {
+        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+        let previous = licenseManager.currentState()
+        let updated = licenseManager.recordFirstSuccessfulDictationIfNeeded()
+        if updated != previous {
+            refreshModelControls()
         }
     }
 

@@ -11,6 +11,11 @@ enum SettingsTab: Hashable {
     case about
 }
 
+struct LicenseFeedback: Equatable {
+    let message: String
+    let isError: Bool
+}
+
 private enum Layout {
     static let settingsSize = NSSize(width: 620, height: 600)
     static let settingsMinSize = NSSize(width: 580, height: 540)
@@ -29,6 +34,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
     @Published var hotkeyBinding: HotkeyBinding = .default
     @Published var speechEngine: SpeechEngine = .default
     @Published var textInsertionMode: TextInsertionMode = .default
+    @Published var licenseState: LicenseState = .unlicensedSourceBuild
+    @Published var licenseFeedback: LicenseFeedback?
     @Published private(set) var inputMethodStatus: InputMethodStatus = InputMethodInstaller.status()
     @Published private(set) var inputMethodError: String?
     @Published private(set) var isPreparingEngine = false
@@ -63,6 +70,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
     let selectTextInsertionMode: (TextInsertionMode) -> Void
     let setHotkey: (HotkeyBinding) -> Void
     let setRecordingHotkey: (Bool) -> Void
+    let onActivateLicense: (String) -> Void
+    let onDeactivateLicense: () -> Void
+    let onBuyLicense: () -> Void
 
     init(
         stateDirectory: URL,
@@ -76,7 +86,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
         selectEngine: @escaping (SpeechEngine) -> Void,
         selectTextInsertionMode: @escaping (TextInsertionMode) -> Void,
         setHotkey: @escaping (HotkeyBinding) -> Void,
-        setRecordingHotkey: @escaping (Bool) -> Void
+        setRecordingHotkey: @escaping (Bool) -> Void,
+        onActivateLicense: @escaping (String) -> Void,
+        onDeactivateLicense: @escaping () -> Void,
+        onBuyLicense: @escaping () -> Void
     ) {
         self.stateDirectory = stateDirectory
         self.modelsDir = modelsDir
@@ -90,6 +103,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
         self.selectTextInsertionMode = selectTextInsertionMode
         self.setHotkey = setHotkey
         self.setRecordingHotkey = setRecordingHotkey
+        self.onActivateLicense = onActivateLicense
+        self.onDeactivateLicense = onDeactivateLicense
+        self.onBuyLicense = onBuyLicense
 
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: Layout.settingsSize),
@@ -138,7 +154,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
 
     func show(tab: SettingsTab, setupStep: Int? = nil) {
         if let existingOnboarding = onboardingWindow {
-            if tab == .setup {
+            if tab == .setup || tab == .about {
                 suppressOnboardingCompletionOnClose = true
             }
             existingOnboarding.close()
@@ -223,7 +239,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
         downloadError: String?,
         hotkeyBinding: HotkeyBinding,
         speechEngine: SpeechEngine,
-        textInsertionMode: TextInsertionMode
+        textInsertionMode: TextInsertionMode,
+        licenseState: LicenseState,
+        licenseFeedback: LicenseFeedback?
     ) {
         self.activeModelName = activeModelName
         self.downloadingModelName = downloadingModelName
@@ -235,6 +253,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
             self.speechEngine = speechEngine
         }
         self.textInsertionMode = textInsertionMode
+        self.licenseState = licenseState
+        self.licenseFeedback = licenseFeedback
         refreshInputMethodStatus()
     }
 
@@ -386,6 +406,7 @@ private struct SettingsContentView: View {
     @ObservedObject var controller: SettingsWindowController
     @State private var modelToDelete: WhisperModel?
     @State private var savedConfirmation = false
+    @State private var licenseKey = ""
 
     private var tabSelection: Binding<SettingsTab> {
         Binding(
@@ -400,6 +421,29 @@ private struct SettingsContentView: View {
     }
 
     var body: some View {
+        VStack(spacing: 8) {
+            trialBanner
+            settingsTabs
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .onChange(of: controller.licenseState) { _, state in
+            if case .licensed = state { licenseKey = "" }
+        }
+        .alert("Delete downloaded model?", isPresented: Binding(
+            get: { modelToDelete != nil },
+            set: { if !$0 { modelToDelete = nil } }
+        )) {
+            Button("Cancel", role: .cancel) { modelToDelete = nil }
+            Button("Delete", role: .destructive) {
+                if let modelToDelete { controller.delete(modelToDelete.name) }
+                modelToDelete = nil
+            }
+        } message: {
+            Text("\(modelToDelete?.displayName ?? "This model") will be removed from this Mac.")
+        }
+    }
+
+    private var settingsTabs: some View {
         TabView(selection: tabSelection) {
             generalTab
                 .tabItem { Text("General") }
@@ -430,17 +474,37 @@ private struct SettingsContentView: View {
                 .tag(SettingsTab.about)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .alert("Delete downloaded model?", isPresented: Binding(
-            get: { modelToDelete != nil },
-            set: { if !$0 { modelToDelete = nil } }
-        )) {
-            Button("Cancel", role: .cancel) { modelToDelete = nil }
-            Button("Delete", role: .destructive) {
-                if let modelToDelete { controller.delete(modelToDelete.name) }
-                modelToDelete = nil
+    }
+
+    private var trialBannerMessage: String? {
+        switch controller.licenseState {
+        case .trialActive(let daysRemaining, _):
+            return "Free trial · \(daysRemaining) day\(daysRemaining == 1 ? "" : "s") left"
+        case .trialExpired:
+            return "Dictation is paused because your trial expired."
+        default:
+            return nil
+        }
+    }
+
+    @ViewBuilder
+    private var trialBanner: some View {
+        if let message = trialBannerMessage {
+            InsetGroupContainer {
+                HStack(spacing: 8) {
+                    Text(message)
+                        .font(.system(size: 12, weight: .medium))
+                    Spacer(minLength: 8)
+                    Button("Activate") { controller.selectedTab = .about }
+                    Button("Buy License — $30", action: controller.onBuyLicense)
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.small)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
             }
-        } message: {
-            Text("\(modelToDelete?.displayName ?? "This model") will be removed from this Mac.")
+            .padding(.horizontal, 16)
+            .padding(.top, 8)
         }
     }
 
@@ -744,9 +808,7 @@ private struct SettingsContentView: View {
     }
 
     private var aboutTab: some View {
-        VStack(spacing: 0) {
-            Spacer(minLength: 16)
-
+        ScrollView {
             VStack(spacing: 10) {
                 Image(nsImage: NSApp.applicationIconImage)
                     .resizable()
@@ -788,13 +850,71 @@ private struct SettingsContentView: View {
                     updateStatus
                         .frame(minHeight: 44, alignment: .top)
                 }
+
+                licenseCard
+                    .multilineTextAlignment(.leading)
             }
             .multilineTextAlignment(.center)
-
-            Spacer(minLength: 16)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 28)
+            .padding(.vertical, 16)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(.horizontal, 28)
+    }
+
+    private var licenseCard: some View {
+        InsetGroupContainer {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("License")
+                    .font(.system(size: 13, weight: .semibold))
+                Text(licenseStatus)
+                    .foregroundStyle(.secondary)
+
+                switch controller.licenseState {
+                case .unlicensedSourceBuild:
+                    EmptyView()
+                case .licensed:
+                    Button("Deactivate", action: controller.onDeactivateLicense)
+                case .trialNotStarted, .trialActive, .trialExpired:
+                    let trimmedKey = licenseKey.trimmingCharacters(in: .whitespacesAndNewlines)
+                    HStack(spacing: 8) {
+                        TextField("License key", text: $licenseKey)
+                            .textFieldStyle(.roundedBorder)
+                            .onSubmit {
+                                if !trimmedKey.isEmpty { controller.onActivateLicense(trimmedKey) }
+                            }
+                        Button("Activate") { controller.onActivateLicense(trimmedKey) }
+                            .buttonStyle(.borderedProminent)
+                            .disabled(trimmedKey.isEmpty)
+                    }
+                    Button("Buy License — $30", action: controller.onBuyLicense)
+                }
+
+                if let feedback = controller.licenseFeedback {
+                    Text(feedback.message)
+                        .foregroundStyle(feedback.isError ? Color.red : Color.green)
+                }
+            }
+            .font(.system(size: 12))
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(14)
+        }
+    }
+
+    private var licenseStatus: String {
+        switch controller.licenseState {
+        case .unlicensedSourceBuild:
+            return "Source build — licensing is disabled."
+        case .licensed(let payload):
+            return "Licensed to \(payload.email) (\(payload.tier))"
+        case .trialNotStarted(let trialDays):
+            return "Your \(trialDays)-day free trial starts with your first successful dictation."
+        case .trialActive(let daysRemaining, let expiresAt):
+            return "\(daysRemaining) day\(daysRemaining == 1 ? "" : "s") left · Expires \(expiresAt.formatted(date: .abbreviated, time: .omitted))"
+        case .trialExpired(let expiredAt):
+            return "Trial expired on \(expiredAt.formatted(date: .abbreviated, time: .omitted)). Activate a license to resume dictation."
+        }
     }
 
     @ViewBuilder
