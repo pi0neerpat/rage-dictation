@@ -1,6 +1,4 @@
 import AppKit
-import ApplicationServices
-import AVFoundation
 import DictationCore
 import SwiftUI
 
@@ -19,7 +17,7 @@ struct LicenseFeedback: Equatable {
 private enum Layout {
     static let settingsSize = NSSize(width: 620, height: 600)
     static let settingsMinSize = NSSize(width: 580, height: 540)
-    static let onboardingSize = NSSize(width: 580, height: 540)
+    static let onboardingSize = NSSize(width: 856, height: 600)
     static let groupCornerRadius: CGFloat = 10
     static let borderOpacity: Double = 0.65
 }
@@ -41,7 +39,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
     @Published private(set) var isPreparingEngine = false
     @Published private(set) var enginePrepareError: String?
     @Published private(set) var isRecordingShortcut = false
-    @Published var setupStep = 1
+    @Published var setupStep: OnboardingStep = .intro
+    @Published var showAccessibilityBackup: Bool = false
     @Published var setupFocusToken = 0
     @Published var updateResult: UpdateCheckResult?
     @Published var isCheckingForUpdates = false
@@ -73,6 +72,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
     let onActivateLicense: (String) -> Void
     let onDeactivateLicense: () -> Void
     let onBuyLicense: () -> Void
+    let onboardingCapture: OnboardingCaptureHandler
 
     init(
         stateDirectory: URL,
@@ -89,7 +89,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
         setRecordingHotkey: @escaping (Bool) -> Void,
         onActivateLicense: @escaping (String) -> Void,
         onDeactivateLicense: @escaping () -> Void,
-        onBuyLicense: @escaping () -> Void
+        onBuyLicense: @escaping () -> Void,
+        onboardingCapture: @escaping OnboardingCaptureHandler
     ) {
         self.stateDirectory = stateDirectory
         self.modelsDir = modelsDir
@@ -106,6 +107,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
         self.onActivateLicense = onActivateLicense
         self.onDeactivateLicense = onDeactivateLicense
         self.onBuyLicense = onBuyLicense
+        self.onboardingCapture = onboardingCapture
 
         let window = NSWindow(
             contentRect: NSRect(origin: .zero, size: Layout.settingsSize),
@@ -152,7 +154,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
         }
     }
 
-    func show(tab: SettingsTab, setupStep: Int? = nil) {
+    func show(tab: SettingsTab, setupStep: OnboardingStep? = nil, openAccessibilityBackup: Bool = false) {
         if let existingOnboarding = onboardingWindow {
             if tab == .setup || tab == .about {
                 suppressOnboardingCompletionOnClose = true
@@ -160,12 +162,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
             existingOnboarding.close()
         }
         if tab == .setup {
-            self.setupStep = setupStep ?? 1
+            self.setupStep = setupStep ?? .intro
         } else if let setupStep {
             self.setupStep = setupStep
         }
+        if openAccessibilityBackup {
+            showAccessibilityBackup = true
+        }
         selectedTab = tab
-        if tab == .setup && self.setupStep == 3 {
+        if tab == .setup && self.setupStep == .practice {
             setupFocusToken &+= 1
         }
         if let window {
@@ -174,20 +179,30 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
     }
 
     func showOnboardingSheet() {
-        setupStep = 1
+        setupStep = .intro
         let window: NSWindow
         if let existing = onboardingWindow {
             window = existing
         } else {
+            let styleMask: NSWindow.StyleMask = [.titled, .closable]
+            let visibleFrame = NSScreen.main?.visibleFrame
+            let targetSize = Layout.onboardingSize
+            let availableSize = visibleFrame.map {
+                NSWindow.contentRect(forFrameRect: $0, styleMask: styleMask).size
+            } ?? targetSize
+            let contentSize = NSSize(
+                width: min(targetSize.width, availableSize.width),
+                height: min(targetSize.height, availableSize.height)
+            )
             let created = NSWindow(
-                contentRect: NSRect(origin: .zero, size: Layout.onboardingSize),
-                styleMask: [.titled, .closable],
+                contentRect: NSRect(origin: .zero, size: contentSize),
+                styleMask: styleMask,
                 backing: .buffered,
                 defer: false
             )
             created.title = "Welcome to Rage Dictation"
-            created.contentMinSize = Layout.onboardingSize
-            created.contentMaxSize = Layout.onboardingSize
+            created.contentMinSize = contentSize
+            created.contentMaxSize = contentSize
             created.isReleasedWhenClosed = false
             created.collectionBehavior.insert(.moveToActiveSpace)
             created.delegate = self
@@ -195,18 +210,21 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
                 rootView: OnboardingFlowView(
                     controller: self,
                     isStandalone: true,
-                    onDone: { [weak self] in self?.finishOnboarding() },
-                    onOpenEngineSettings: { [weak self] tab in
-                        self?.finishOnboarding()
-                        self?.show(tab: tab)
-                    }
+                    onDone: { [weak self] in self?.finishOnboarding() }
                 )
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             )
             hosting.sizingOptions = []
             created.contentViewController = hosting
-            created.setContentSize(Layout.onboardingSize)
-            created.center()
+            created.setContentSize(contentSize)
+            if let visibleFrame {
+                created.setFrameOrigin(NSPoint(
+                    x: visibleFrame.midX - created.frame.width / 2,
+                    y: visibleFrame.midY - created.frame.height / 2
+                ))
+            } else {
+                created.center()
+            }
             onboardingWindow = created
             window = created
         }
@@ -220,7 +238,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
 
     func windowWillClose(_ notification: Notification) {
         stopRecordingShortcut()
-        if (notification.object as? NSWindow) === onboardingWindow {
+        let closingWindow = notification.object as? NSWindow
+        if let closingWindow, closingWindow === onboardingWindow || closingWindow === window {
+            onboardingCapture(UUID(), .cancel, nil)
+        }
+        if closingWindow === onboardingWindow {
             if suppressOnboardingCompletionOnClose {
                 suppressOnboardingCompletionOnClose = false
             } else {
@@ -294,6 +316,15 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
 
     var engineStatus: EngineStatus {
         Transcriber.engineStatus(for: speechEngine, stateDirectory: stateDirectory)
+    }
+
+    var isEnginePreferencePristine: Bool {
+        UserDefaults.standard.object(forKey: SpeechEngine.defaultsKey) == nil
+    }
+
+    var isSelectedWhisperModelReady: Bool {
+        ModelCatalog.isInstalled(name: activeModelName, modelsDir: modelsDir)
+            && Transcriber.hasLocalExecutable(stateDirectory: stateDirectory)
     }
 
     func prepareSelectedEngine() {
@@ -413,7 +444,7 @@ private struct SettingsContentView: View {
             get: { controller.selectedTab },
             set: { newTab in
                 if newTab == .setup && controller.selectedTab != .setup {
-                    controller.setupStep = 1
+                    controller.setupStep = .intro
                 }
                 controller.selectedTab = newTab
             }
@@ -452,15 +483,14 @@ private struct SettingsContentView: View {
             OnboardingFlowView(
                 controller: controller,
                 isStandalone: false,
+                showSavedBadge: savedConfirmation,
                 onDone: {
                     controller.defaults.set(true, forKey: "hasCompletedOnboarding")
                     savedConfirmation = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
                         savedConfirmation = false
                     }
-                },
-                onOpenEngineSettings: { controller.selectedTab = $0 },
-                showSavedBadge: savedConfirmation
+                }
             )
             .tabItem { Text("Setup") }
             .tag(SettingsTab.setup)
@@ -953,453 +983,6 @@ private struct SettingsContentView: View {
             }
         } else {
             Color.clear.frame(height: 1)
-        }
-    }
-}
-
-private struct OnboardingFlowView: View {
-    @ObservedObject var controller: SettingsWindowController
-    let isStandalone: Bool
-    let onDone: () -> Void
-    let onOpenEngineSettings: (SettingsTab) -> Void
-    var showSavedBadge = false
-
-    @State private var micStatus: AVAuthorizationStatus = AVCaptureDevice.authorizationStatus(for: .audio)
-    @State private var accessibilityTrusted = AXIsProcessTrusted()
-    @State private var permissionTimer: Timer?
-    @State private var scratchpadText = ""
-    @State private var localFocusToken = 0
-
-    private let steps: [(number: Int, title: String)] = [
-        (1, "Welcome"),
-        (2, "Permissions"),
-        (3, "Try It"),
-    ]
-
-    var body: some View {
-        VStack(spacing: 0) {
-            stepBar
-            Divider()
-            Group {
-                switch controller.setupStep {
-                case 1: welcomeStep
-                case 2: permissionsStep
-                default: tryItStep
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.horizontal, 26)
-            .padding(.vertical, 14)
-            Divider()
-            footerBar
-                .padding(.horizontal, 22)
-                .padding(.vertical, 12)
-        }
-        .onAppear {
-            refreshPermissions()
-            startPolling()
-            if controller.setupStep == 3 { localFocusToken &+= 1 }
-        }
-        .onDisappear { stopPolling() }
-        .onChange(of: controller.setupStep) { newStep in
-            if newStep == 2 { refreshPermissions() }
-            if newStep == 3 { localFocusToken &+= 1 }
-        }
-        .onChange(of: controller.setupFocusToken) { _ in
-            if controller.setupStep == 3 { localFocusToken &+= 1 }
-        }
-    }
-
-    private var stepBar: some View {
-        HStack(spacing: 0) {
-            ForEach(Array(steps.enumerated()), id: \.element.number) { index, item in
-                let isActive = controller.setupStep == item.number
-                let isCompleted = item.number < controller.setupStep
-                Button {
-                    controller.setupStep = item.number
-                } label: {
-                    HStack(spacing: 7) {
-                        Text("\(item.number)")
-                            .font(.system(size: 11, weight: .semibold))
-                            .frame(width: 20, height: 20)
-                            .background(
-                                Circle().fill(
-                                    isActive
-                                        ? Color.accentColor
-                                        : (isCompleted ? Color.accentColor.opacity(0.18) : Color.secondary.opacity(0.18))
-                                )
-                            )
-                            .foregroundColor(
-                                isActive ? .white : (isCompleted ? .accentColor : .secondary)
-                            )
-                        Text(item.title)
-                            .font(.system(size: 12, weight: isActive ? .semibold : .medium))
-                            .foregroundColor(isActive ? .primary : .secondary)
-                    }
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-
-                if index < steps.count - 1 {
-                    Rectangle()
-                        .fill(Color(nsColor: .separatorColor).opacity(0.8))
-                        .frame(width: 34, height: 1)
-                        .padding(.horizontal, 4)
-                }
-            }
-        }
-        .padding(.vertical, 11)
-        .frame(maxWidth: .infinity)
-    }
-
-    private var welcomeStep: some View {
-        VStack(spacing: 0) {
-            Spacer(minLength: 0)
-
-            VStack(spacing: 8) {
-                Image(nsImage: NSApp.applicationIconImage)
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 52, height: 52)
-                VStack(spacing: 3) {
-                    Text("Welcome to Rage Dictation")
-                        .font(.system(size: 20, weight: .semibold))
-                    Text("Fast, private speech-to-text for macOS.")
-                        .font(.system(size: 13))
-                        .foregroundColor(.secondary)
-                }
-            }
-            .padding(.bottom, 16)
-
-            InsetGroupContainer {
-                featureRow(icon: "mic.fill", title: "Push-to-Talk", detail: "Hold \(controller.hotkeyBinding.displayName) to record, release to transcribe.")
-                Divider().padding(.leading, 44)
-                featureRow(icon: "waveform.circle.fill", title: "Hands-Free Double-Tap", detail: "Double-tap \(controller.hotkeyBinding.displayName) to keep dictating. Tap to stop.")
-                Divider().padding(.leading, 44)
-                featureRow(icon: "lock.shield.fill", title: "On-Device Transcription", detail: "Runs on your Mac with zero cloud uploads.")
-                Divider().padding(.leading, 44)
-                featureRow(icon: "text.cursor", title: "Types into Any App", detail: "Types directly wherever your cursor is.")
-            }
-
-            Spacer(minLength: 0)
-        }
-    }
-
-    private func featureRow(icon: String, title: String, detail: String) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: icon)
-                .font(.system(size: 14, weight: .medium))
-                .foregroundColor(.accentColor)
-                .frame(width: 20, alignment: .center)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 13, weight: .medium))
-                Text(detail)
-                    .font(.system(size: 11.5))
-                    .foregroundColor(.secondary)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-    }
-
-    private var permissionsStep: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("Grant Permissions")
-                    .font(.system(size: 18, weight: .semibold))
-                Text("Allow Microphone and Accessibility access so Rage Dictation can listen and type.")
-                    .font(.system(size: 13))
-                    .foregroundColor(.secondary)
-            }
-            .padding(.top, 4)
-            .padding(.bottom, 18)
-
-            InsetGroupContainer {
-                permissionRow(
-                    title: "Microphone",
-                    granted: micStatus == .authorized,
-                    statusText: micStatus == .authorized ? "Allowed" : "Not allowed",
-                    buttonTitle: "Allow Microphone",
-                    action: requestMicrophone
-                )
-                Divider().padding(.leading, 44)
-                permissionRow(
-                    title: "Accessibility",
-                    granted: accessibilityTrusted,
-                    statusText: accessibilityTrusted ? "Allowed" : "Required to type",
-                    buttonTitle: "Allow Accessibility",
-                    action: requestAccessibility
-                )
-            }
-
-            Text("Accessibility enables typing and suppresses macOS’s double-Command Dictation popup.")
-                .font(.system(size: 11.5))
-                .foregroundColor(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 12)
-                .padding(.horizontal, 2)
-
-            Spacer(minLength: 0)
-        }
-    }
-
-    private func permissionRow(
-        title: String,
-        granted: Bool,
-        statusText: String,
-        buttonTitle: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        HStack(spacing: 12) {
-            Image(systemName: granted ? "checkmark.circle.fill" : "circle")
-                .font(.system(size: 17))
-                .foregroundColor(granted ? .green : .secondary)
-                .frame(width: 20, alignment: .center)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(title)
-                    .font(.system(size: 13, weight: .semibold))
-                Text(statusText)
-                    .font(.system(size: 11.5))
-                    .foregroundColor(granted ? .green : .secondary)
-            }
-            Spacer(minLength: 8)
-            if !granted {
-                Button(buttonTitle, action: action)
-                    .buttonStyle(.bordered)
-                    .controlSize(.small)
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 14)
-    }
-
-    private var tryItStep: some View {
-        let usesWhisper = controller.speechEngine == .whisperCpp
-        let missingMessage: String?
-        if usesWhisper {
-            let ready = controller.hasReadyLocalSetup()
-            missingMessage = ready.hasModel && ready.hasExecutable
-                ? nil : missingSetupMessage(hasModel: ready.hasModel, hasExecutable: ready.hasExecutable)
-        } else {
-            let status = controller.engineStatus
-            missingMessage = status.isAvailable ? nil : status.summary
-        }
-        return VStack(alignment: .leading, spacing: 10) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("Try It Now")
-                    .font(.system(size: 18, weight: .semibold))
-                HStack(spacing: 5) {
-                    Text("Hold or double-tap")
-                    KeycapBadge(controller.hotkeyBinding.displayName)
-                    Text("and speak — your dictation will type right here:")
-                }
-                .font(.system(size: 13))
-                .foregroundColor(.secondary)
-            }
-            .padding(.top, 2)
-
-            ZStack(alignment: .topLeading) {
-                AutofocusTextView(text: $scratchpadText, focusToken: localFocusToken)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .clipShape(RoundedRectangle(cornerRadius: Layout.groupCornerRadius))
-                    .overlay(
-                        RoundedRectangle(cornerRadius: Layout.groupCornerRadius)
-                            .stroke(Color(nsColor: .separatorColor).opacity(Layout.borderOpacity), lineWidth: 1)
-                    )
-                if scratchpadText.isEmpty {
-                    Text("Start speaking and watch words appear here…")
-                        .font(.system(size: 14))
-                        .foregroundColor(Color(nsColor: .placeholderTextColor))
-                        .padding(.horizontal, 15)
-                        .padding(.vertical, 11)
-                        .allowsHitTesting(false)
-                }
-            }
-            .frame(minHeight: 165, maxHeight: .infinity)
-
-            if let missingMessage {
-                HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
-                        .font(.system(size: 12))
-                        .foregroundColor(.orange)
-                    Text(missingMessage)
-                        .font(.system(size: 11.5))
-                        .foregroundColor(.secondary)
-                        .lineLimit(2)
-                    Spacer(minLength: 8)
-                    Button(usesWhisper ? "Open Models" : "Open General") {
-                        onOpenEngineSettings(usesWhisper ? .models : .general)
-                    }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(
-                    RoundedRectangle(cornerRadius: 8)
-                        .fill(Color.orange.opacity(0.1))
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 8)
-                        .stroke(Color.orange.opacity(0.28), lineWidth: 1)
-                )
-            }
-        }
-    }
-
-    private func missingSetupMessage(hasModel: Bool, hasExecutable: Bool) -> String {
-        if !hasExecutable && !hasModel {
-            return "whisper.cpp and a local model are missing."
-        }
-        if !hasExecutable {
-            return "whisper-server / whisper-cli is missing. Install whisper.cpp."
-        }
-        return "No local Whisper model is downloaded yet."
-    }
-
-    private var footerBar: some View {
-        HStack {
-            if controller.setupStep > 1 {
-                Button("Back") { controller.setupStep -= 1 }
-            }
-            Spacer()
-            if controller.setupStep == 3 {
-                if !isStandalone && showSavedBadge {
-                    HStack(spacing: 4) {
-                        Image(systemName: "checkmark.circle.fill").foregroundColor(.green)
-                        Text("Saved").font(.caption).foregroundColor(.secondary)
-                    }
-                    .padding(.trailing, 4)
-                }
-                Button("Clear") {
-                    scratchpadText = ""
-                    localFocusToken &+= 1
-                }
-                Button("Done", action: onDone)
-                    .buttonStyle(.borderedProminent)
-            } else {
-                Button("Next") { controller.setupStep += 1 }
-                    .buttonStyle(.borderedProminent)
-            }
-        }
-    }
-
-    private func startPolling() {
-        stopPolling()
-        permissionTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { _ in
-            refreshPermissions()
-        }
-    }
-
-    private func stopPolling() {
-        permissionTimer?.invalidate()
-        permissionTimer = nil
-    }
-
-    private func refreshPermissions() {
-        micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
-        let nowTrusted = AXIsProcessTrusted()
-        if nowTrusted && !accessibilityTrusted {
-            controller.onPermissionsUpdated()
-        }
-        accessibilityTrusted = nowTrusted
-    }
-
-    private func requestMicrophone() {
-        let status = AVCaptureDevice.authorizationStatus(for: .audio)
-        if status == .notDetermined {
-            AVCaptureDevice.requestAccess(for: .audio) { _ in
-                DispatchQueue.main.async { refreshPermissions() }
-            }
-        } else if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
-            NSWorkspace.shared.open(url)
-        }
-    }
-
-    private func requestAccessibility() {
-        let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-        _ = AXIsProcessTrustedWithOptions(options)
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-            NSWorkspace.shared.open(url)
-        }
-        refreshPermissions()
-        controller.onPermissionsUpdated()
-    }
-}
-
-private struct AutofocusTextView: NSViewRepresentable {
-    @Binding var text: String
-    let focusToken: Int
-
-    func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
-
-    func makeNSView(context: Context) -> NSScrollView {
-        let scrollView = NSScrollView()
-        scrollView.hasVerticalScroller = true
-        scrollView.autohidesScrollers = true
-        scrollView.borderType = .noBorder
-        scrollView.drawsBackground = true
-        scrollView.backgroundColor = .textBackgroundColor
-
-        let textView = NSTextView()
-        textView.delegate = context.coordinator
-        textView.isEditable = true
-        textView.isSelectable = true
-        textView.isRichText = false
-        textView.font = .systemFont(ofSize: 14)
-        textView.textColor = .labelColor
-        textView.backgroundColor = .textBackgroundColor
-        textView.textContainerInset = NSSize(width: 10, height: 10)
-        textView.isVerticallyResizable = true
-        textView.isHorizontallyResizable = false
-        textView.autoresizingMask = [.width]
-        textView.textContainer?.widthTracksTextView = true
-        textView.string = text
-
-        scrollView.documentView = textView
-        context.coordinator.textView = textView
-        focusIfNeeded(textView: textView, coordinator: context.coordinator)
-        return scrollView
-    }
-
-    func updateNSView(_ scrollView: NSScrollView, context: Context) {
-        context.coordinator.parent = self
-        guard let textView = scrollView.documentView as? NSTextView else { return }
-        if textView.string != text {
-            textView.string = text
-        }
-        focusIfNeeded(textView: textView, coordinator: context.coordinator)
-    }
-
-    private func focusIfNeeded(textView: NSTextView, coordinator: Coordinator) {
-        guard coordinator.lastFocusToken != focusToken else { return }
-        coordinator.lastFocusToken = focusToken
-        DispatchQueue.main.async { [weak textView] in
-            guard let textView, let window = textView.window else { return }
-            NSRunningApplication.current.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
-            NSApp.activate(ignoringOtherApps: true)
-            window.orderFrontRegardless()
-            window.makeKeyAndOrderFront(nil)
-            window.makeFirstResponder(textView)
-        }
-    }
-
-    final class Coordinator: NSObject, NSTextViewDelegate {
-        var parent: AutofocusTextView
-        weak var textView: NSTextView?
-        var lastFocusToken = -1
-
-        init(parent: AutofocusTextView) {
-            self.parent = parent
-        }
-
-        func textDidChange(_ notification: Notification) {
-            guard let textView = notification.object as? NSTextView else { return }
-            parent.text = textView.string
         }
     }
 }
