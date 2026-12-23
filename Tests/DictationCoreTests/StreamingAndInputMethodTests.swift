@@ -33,6 +33,86 @@ final class StreamingAndInputMethodTests: XCTestCase {
         XCTAssertEqual(TextInsertionMode.load(from: defaults), .accessibility)
     }
 
+    func testInputMethodStatusActivationAndSummary() {
+        let cases: [(registered: Bool, enabled: Bool, selected: Bool, connected: Bool,
+                     client: Bool, activated: Bool, summary: String)] = [
+            (true, false, false, false, false, false, "Installed — add"),
+            (true, true, false, false, false, true, "Added in Input Sources"),
+            (true, false, true, false, false, true, "Selected in Input Sources"),
+            (true, false, false, true, true, true, "Active & connected"),
+            (true, false, false, true, false, false, "Installed — add"),
+            (false, false, false, false, false, false, "log out and back in"),
+        ]
+        for state in cases {
+            let status = InputMethodInstaller.evaluateStatus(
+                isInstalled: true,
+                isRegistered: state.registered,
+                isEnabled: state.enabled,
+                isSelected: state.selected,
+                isConnected: state.connected,
+                hasActiveClient: state.client
+            )
+            XCTAssertEqual(status.isRegistered, state.registered)
+            XCTAssertEqual(status.isEnabled, state.enabled)
+            XCTAssertEqual(status.isSelected, state.selected)
+            XCTAssertEqual(status.isActivated, state.activated)
+            XCTAssertTrue(status.summary.contains(state.summary), status.summary)
+        }
+    }
+
+    func testCurrentKeyboardSourceCanIndicateInputMethodSelection() {
+        for sourceID in [InputMethodInstaller.inputModeID, InputMethodInstaller.bundleIdentifier] {
+            let status = InputMethodInstaller.evaluateStatus(
+                isInstalled: true,
+                isRegistered: true,
+                isEnabled: false,
+                isSelected: InputMethodInstaller.isInputMethodSelected(
+                    enabledModeIsSelected: false, currentSourceID: sourceID
+                ),
+                isConnected: false,
+                hasActiveClient: false
+            )
+            XCTAssertTrue(status.isSelected)
+            XCTAssertTrue(status.isActivated)
+        }
+        XCTAssertFalse(InputMethodInstaller.isInputMethodSelected(
+            enabledModeIsSelected: false, currentSourceID: "com.apple.keylayout.US"
+        ))
+    }
+
+    func testHIToolboxEnablementMatchesInputModeOrBundleWithoutMode() {
+        let bundle = InputMethodInstaller.bundleIdentifier
+        XCTAssertTrue(InputMethodInstaller.isEnabledInHIToolbox(entries: [
+            ["Input Mode": InputMethodInstaller.inputModeID],
+        ]))
+        XCTAssertTrue(InputMethodInstaller.isEnabledInHIToolbox(entries: [
+            ["Bundle ID": bundle],
+        ]))
+        XCTAssertFalse(InputMethodInstaller.isEnabledInHIToolbox(entries: [
+            ["Input Mode": "\(bundle).other", "Bundle ID": bundle],
+            ["Bundle ID": "com.apple.PressAndHold"],
+        ]))
+    }
+
+    func testResolveIsEnabledPrefersNonemptyHIToolboxEntries() {
+        XCTAssertFalse(InputMethodInstaller.resolveIsEnabled(
+            hitoolboxEntries: [["KeyboardLayout Name": "U.S."]],
+            enabledModeIsEnabled: true
+        ))
+        XCTAssertTrue(InputMethodInstaller.resolveIsEnabled(
+            hitoolboxEntries: [["Input Mode": InputMethodInstaller.inputModeID]],
+            enabledModeIsEnabled: false
+        ))
+        for entries: [Any]? in [nil, []] {
+            for enabled in [false, true] {
+                XCTAssertEqual(InputMethodInstaller.resolveIsEnabled(
+                    hitoolboxEntries: entries,
+                    enabledModeIsEnabled: enabled
+                ), enabled)
+            }
+        }
+    }
+
     func testInputMethodIPCLoopbackRoundTrip() throws {
         let socketPath = "/tmp/rd-im-\(UUID().uuidString.prefix(8)).sock"
         defer { try? FileManager.default.removeItem(atPath: socketPath) }

@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import AVFoundation
+import Carbon
 import DictationCore
 import SwiftUI
 
@@ -543,6 +544,7 @@ struct OnboardingKeyboardView: View {
 
     @State private var accessibilityTrusted = AXIsProcessTrusted()
     @State private var keyboardActivated = false
+    @State private var attemptedAutoSelect = false
     @State private var choseAccessibility: Bool
 
     init(controller: SettingsWindowController, onBack: @escaping () -> Void, onContinue: @escaping () -> Void) {
@@ -599,6 +601,12 @@ struct OnboardingKeyboardView: View {
             refreshKeyboard()
             refreshAccessibility()
         }
+        .onReceive(DistributedNotificationCenter.default().publisher(
+            for: Notification.Name(rawValue: kTISNotifyEnabledKeyboardInputSourcesChanged as String)
+        )) { _ in refreshKeyboard() }
+        .onReceive(DistributedNotificationCenter.default().publisher(
+            for: Notification.Name(rawValue: kTISNotifySelectedKeyboardInputSourceChanged as String)
+        )) { _ in refreshKeyboard() }
         .task(id: keyboardActivated || choseAccessibility) {
             while !keyboardActivated && !choseAccessibility {
                 try? await Task.sleep(for: .milliseconds(1200))
@@ -610,7 +618,8 @@ struct OnboardingKeyboardView: View {
     }
 
     private var keyboardDetails: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        let status = controller.inputMethodStatus
+        return VStack(alignment: .leading, spacing: 14) {
             VStack(alignment: .leading, spacing: 8) {
                 Text("Why Keyboard instead of Accessibility?")
                     .font(.system(size: 18, weight: .semibold))
@@ -627,16 +636,16 @@ struct OnboardingKeyboardView: View {
                 Text(accessibilityTrusted ? "Using Accessibility." : "Restore Accessibility access to continue.")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
-            } else if keyboardActivated {
+            } else if keyboardActivated && (status.isSelected || (status.isConnected && status.hasActiveClient)) {
                 Text("Rage Dictation added under English.")
                     .font(.system(size: 11))
                     .foregroundStyle(Color.accentColor)
-            } else if controller.inputMethodStatus.isEnabled {
-                Text("Rage Dictation added under English. Select it from the Input menu to activate it.")
+            } else if keyboardActivated {
+                Text("Rage Dictation added under English. Select it from the Input menu to switch to it.")
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
-            } else if controller.inputMethodStatus.isInstalled {
-                Text(controller.inputMethodStatus.summary)
+            } else if status.isInstalled {
+                Text(status.summary)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
             }
@@ -861,9 +870,12 @@ struct OnboardingKeyboardView: View {
     private func openKeyboardSettings() {
         if choseAccessibility { keyboardActivated = false }
         choseAccessibility = false
+        attemptedAutoSelect = false
         controller.refreshInputMethodStatus()
         if !controller.inputMethodStatus.isInstalled {
-            controller.installInputMethod()
+            controller.installInputMethod(selectAfterInstall: false)
+        } else if !controller.inputMethodStatus.isRegistered {
+            controller.registerInputMethod()
         }
         controller.openKeyboardInputSourcesSettings()
         refreshKeyboard()
@@ -871,10 +883,14 @@ struct OnboardingKeyboardView: View {
 
     private func refreshKeyboard() {
         controller.refreshInputMethodStatus()
+        guard !choseAccessibility else { return }
         let status = controller.inputMethodStatus
-        guard status.isSelected || (status.isConnected && status.hasActiveClient) else { return }
-        keyboardActivated = true
-        if !choseAccessibility, controller.textInsertionMode != .inputMethod {
+        if status.isEnabled && !status.isSelected && !attemptedAutoSelect {
+            attemptedAutoSelect = true
+            controller.selectInputMethodSource(openSettingsOnFailure: false)
+        }
+        keyboardActivated = controller.inputMethodStatus.isActivated
+        if keyboardActivated, controller.textInsertionMode != .inputMethod {
             controller.selectTextInsertionMode(.inputMethod)
         }
     }

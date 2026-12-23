@@ -304,7 +304,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
         inputMethodStatus = InputMethodInstaller.status()
     }
 
-    func installInputMethod() {
+    func installInputMethod(selectAfterInstall: Bool = true) {
         inputMethodError = nil
         guard let binary = InputMethodInstaller.locateBinary() else {
             inputMethodError = InputMethodInstallerError.binaryNotFound.localizedDescription
@@ -313,16 +313,28 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
         }
         do {
             try InputMethodInstaller.installAndRegister(binaryURL: binary)
-            _ = InputMethodInstaller.selectInputSource()
+            if selectAfterInstall {
+                _ = InputMethodInstaller.selectInputSource()
+            }
         } catch {
             inputMethodError = error.localizedDescription
         }
         refreshInputMethodStatus()
     }
 
-    func selectInputMethodSource() {
+    func registerInputMethod() {
         inputMethodError = nil
-        if !InputMethodInstaller.selectInputSource() {
+        do {
+            try InputMethodInstaller.registerInputSource()
+        } catch {
+            inputMethodError = error.localizedDescription
+        }
+        refreshInputMethodStatus()
+    }
+
+    func selectInputMethodSource(openSettingsOnFailure: Bool = true) {
+        inputMethodError = nil
+        if !InputMethodInstaller.selectInputSource() && openSettingsOnFailure {
             openKeyboardInputSourcesSettings()
         }
         refreshInputMethodStatus()
@@ -669,10 +681,12 @@ private struct SettingsContentView: View {
                                     .controlSize(.small)
                             }
                             HStack(spacing: 8) {
-                                Button(imStatus.isInstalled ? "Reinstall & Register" : "Install & Register", action: controller.installInputMethod)
-                                    .controlSize(.small)
-                                if imStatus.isInstalled && !imStatus.isSelected {
-                                    Button("Select Input Source", action: controller.selectInputMethodSource)
+                                Button(imStatus.isInstalled ? "Reinstall & Register" : "Install & Register") {
+                                    controller.installInputMethod()
+                                }
+                                .controlSize(.small)
+                                if imStatus.isEnabled && !imStatus.isSelected {
+                                    Button("Select Input Source") { controller.selectInputMethodSource() }
                                         .controlSize(.small)
                                 }
                                 Button("Open Keyboard Settings", action: controller.openKeyboardInputSourcesSettings)
