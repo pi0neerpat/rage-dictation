@@ -72,33 +72,48 @@ struct OnboardingFlowView: View {
                 Divider()
             }
 
-            GeometryReader { geometry in
-                ScrollView {
-                    screen
-                        .padding(.horizontal, 24)
-                        .padding(.vertical, 20)
-                        .frame(maxWidth: .infinity, minHeight: geometry.size.height)
+            if controller.setupStep == .audio || controller.setupStep == .keyboard {
+                screen
+            } else {
+                GeometryReader { geometry in
+                    ScrollView {
+                        screen
+                            .padding(.horizontal, 24)
+                            .padding(.vertical, 20)
+                            .frame(maxWidth: .infinity, minHeight: geometry.size.height)
+                    }
+                    .id(controller.setupStep)
                 }
-                .id(controller.setupStep)
             }
         }
         .background(Color(nsColor: .windowBackgroundColor))
         .onAppear { enter(controller.setupStep) }
         .onChange(of: controller.setupStep) { _, step in
-            cancelCapture()
+            if step != .audio {
+                cancelPreview()
+                previewEnvelope = nil
+            }
+            cancelPractice()
             enter(step)
         }
         .onChange(of: controlActiveState) { _, state in
-            if state == .key && controller.setupStep == .practice && practiceState.error == nil {
+            if state != .key {
+                cancelCapture()
+            } else if controller.setupStep == .practice && practiceState.error == nil {
                 armPractice()
             }
         }
-        .onDisappear { cancelCapture() }
-        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+        .onDisappear {
             cancelCapture()
+            previewEnvelope = nil
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
             cancelCapture()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if controller.setupStep == .practice && controlActiveState == .key && practiceState.error == nil {
+                armPractice()
+            }
         }
     }
 
@@ -212,7 +227,10 @@ struct OnboardingFlowView: View {
                 controller: controller,
                 previewEnvelope: previewEnvelope,
                 onRetry: startPreview,
-                onCancelPreview: cancelPreview,
+                onCancelPreview: {
+                    cancelPreview()
+                    previewEnvelope = nil
+                },
                 onBack: { navigate(to: .intro) },
                 onContinue: { navigate(to: .keyboard) }
             )
@@ -399,6 +417,7 @@ struct OnboardingFlowView: View {
     private func startPreview() {
         guard controller.setupStep == .audio else { return }
         cancelPreview()
+        previewEnvelope = nil
         let sessionID = UUID()
         activePreviewSessionID = sessionID
         controller.onboardingCapture(sessionID, .startPreview) { event in
@@ -415,12 +434,11 @@ struct OnboardingFlowView: View {
     }
 
     private func cancelPreview() {
-        let sessionID = activePreviewSessionID
+        guard let sessionID = activePreviewSessionID else { return }
         activePreviewSessionID = nil
-        previewEnvelope = nil
-        if let sessionID {
-            controller.onboardingCapture(sessionID, .cancel, nil)
-        }
+        previewSequence += 1
+        previewEnvelope = OnboardingCaptureEnvelope(seq: previewSequence, event: .cancelled)
+        controller.onboardingCapture(sessionID, .cancel, nil)
     }
 
     private func armPractice() {
