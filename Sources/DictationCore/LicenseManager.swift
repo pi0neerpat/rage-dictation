@@ -38,8 +38,8 @@ public final class LicenseManager {
     public static let isCommercialBuild = false
     #endif
 
-    // Replace this development public key with the production public key before shipping.
-    public static let embeddedPublicKeyBase64 = "eQZfRhESLKZjOxFKHOIuq34ZQcUiyAAQ9ytKSIJMlD4="
+    // Production Ed25519 raw 32-byte public key (matches billing/keygen.mjs rawPublicKeyBase64).
+    public static let embeddedPublicKeyBase64 = "RnmjDFTcan/O+1610I66/67PWNPGuh5+nhAPAZhKCvI="
 
     private static let licenseKey = "license.key"
     private static let trialStartedAtKey = "trial.startedAt"
