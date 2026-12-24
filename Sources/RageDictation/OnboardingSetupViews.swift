@@ -831,7 +831,7 @@ private func setupScreen<Content: View>(
     onBack: @escaping () -> Void,
     onContinue: @escaping () -> Void,
     canContinue: Bool,
-    @ViewBuilder content: (CGSize) -> Content
+    @ViewBuilder content: @escaping (CGSize) -> Content
 ) -> some View {
     VStack(spacing: 0) {
         GeometryReader { viewport in
