@@ -177,6 +177,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var sampleBaseFrame = 0
     private var captureSampleRate = 48_000
     private let captureLock = NSLock()
+    private var captureWorkID: UInt64?
+    private var takeHasVoice = false
     private var segmenter: Segmenter?
     private var speechStreamSession: SpeechAnalyzerStreamingSession?
     private var panel: NSPanel?
@@ -184,6 +186,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var isRecording = false
     private var isHandsFree = false
     private var activeTakeID: UInt64 = 0
+    private var onboardingGate = OnboardingCaptureGate()
+    private var onboardingCaptureSink: OnboardingCaptureSink?
+    private var previewStop: DispatchWorkItem?
+    private var hotkeyGeneration: UInt64 = 0
     private var hotkeyState = HotkeyStateMachine()
     private lazy var hotkeyBinding = HotkeyBinding.load(from: defaults)
     private var isRecordingHotkey = false
@@ -301,7 +307,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(NSMenuItem(title: "⚠️ Grant Accessibility to Type — Open Settings", action: #selector(openAccessibilitySettings), keyEquivalent: ""))
             menu.addItem(.separator())
         }
-        if isHandsFree {
+        if isHandsFree && onboardingGate.sessionID == nil {
             menu.addItem(NSMenuItem(title: "Stop Hands-Free Recording", action: #selector(stopHandsFreeFromMenu), keyEquivalent: ""))
             menu.addItem(.separator())
         }
@@ -381,17 +387,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @MainActor @objc private func openAccessibilitySettings() {
-        showSettings(.setup, setupStep: 2)
+        showSettings(.setup, setupStep: .keyboard, openAccessibilityBackup: true)
     }
 
     private func updateStatusButton() {
         guard let button = item?.button else { return }
-        button.toolTip = isHandsFree ? "Rage Dictation — Hands-Free Listening (tap \(hotkeyBinding.displayName) to stop)" : "Rage Dictation"
-        button.contentTintColor = isHandsFree ? NSColor.systemGreen : nil
+        let showsHandsFree = isHandsFree && onboardingGate.sessionID == nil
+        button.toolTip = showsHandsFree ? "Rage Dictation — Hands-Free Listening (tap \(hotkeyBinding.displayName) to stop)" : "Rage Dictation"
+        button.contentTintColor = showsHandsFree ? NSColor.systemGreen : nil
     }
 
     @objc private func stopHandsFreeFromMenu() {
-        hotkeyState.reset()
+        guard onboardingGate.sessionID == nil else { return }
+        resetHotkeyState()
         endRecording()
     }
     @objc private func toggleStreaming() { defaults.set(!streaming, forKey: "streaming"); refreshMenu() }
@@ -424,7 +432,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @MainActor
     private func updateHotkeyBinding(_ binding: HotkeyBinding) {
-        hotkeyState.reset()
+        resetHotkeyState()
         endRecording()
         hotkeyBinding = binding
         binding.save(to: defaults)
@@ -496,23 +504,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard let self else { return }
                 self.isRecordingHotkey = isRecording
                 if isRecording {
-                    self.hotkeyState.reset()
+                    self.resetHotkeyState()
                     self.endRecording()
                 }
             },
             onActivateLicense: { [weak self] in self?.activateLicense($0) },
             onDeactivateLicense: { [weak self] in self?.deactivateLicense() },
-            onBuyLicense: { [weak self] in self?.buyLicense() }
+            onBuyLicense: { [weak self] in self?.buyLicense() },
+            onboardingCapture: { [weak self] id, command, sink in
+                self?.handleOnboardingCapture(id: id, command: command, sink: sink)
+            }
         )
         settingsWindowController = controller
         return controller
     }
 
     @MainActor
-    private func showSettings(_ tab: SettingsTab, setupStep: Int? = nil) {
+    private func showSettings(_ tab: SettingsTab, setupStep: OnboardingStep? = nil, openAccessibilityBackup: Bool = false) {
         let controller = ensureSettingsController()
         refreshSettings()
-        controller.show(tab: tab, setupStep: setupStep)
+        controller.show(tab: tab, setupStep: setupStep, openAccessibilityBackup: openAccessibilityBackup)
     }
 
     @MainActor
@@ -664,7 +675,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func handleIMHotkeyNotification(_ notification: Notification) {
-        guard eventTap == nil, !isRecordingHotkey, !NSApp.isActive, !CGPreflightListenEventAccess(),
+        guard onboardingGate.sessionID == nil, eventTap == nil, !isRecordingHotkey, !NSApp.isActive, !CGPreflightListenEventAccess(),
               let parsed = InputMethodHotkeyNotification.parse(notification.userInfo) else {
             return
         }
@@ -736,7 +747,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return Unmanaged.passUnretained(event)
         }
-        if isRecordingHotkey || event.getIntegerValueField(.eventSourceUserData) == UnicodeTyper.syntheticEventTag {
+        if isRecordingHotkey || !acceptsCaptureHotkeys || event.getIntegerValueField(.eventSourceUserData) == UnicodeTyper.syntheticEventTag {
             return Unmanaged.passUnretained(event)
         }
         let match = hotkeyBinding.matchEvent(
@@ -763,8 +774,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if decision.action != .none {
             let action = decision.action
+            let generation = hotkeyGeneration
             DispatchQueue.main.async { [weak self] in
-                self?.handleHotkeyAction(action)
+                guard let self, self.hotkeyGeneration == generation else { return }
+                self.handleHotkeyAction(action)
             }
         }
         return decision.consumeEvent ? nil : Unmanaged.passUnretained(event)
@@ -809,7 +822,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func handleHotkey(_ event: NSEvent) {
-        if isRecordingHotkey || event.cgEvent?.getIntegerValueField(.eventSourceUserData) == UnicodeTyper.syntheticEventTag {
+        if eventTap != nil || isRecordingHotkey || !acceptsCaptureHotkeys ||
+            event.cgEvent?.getIntegerValueField(.eventSourceUserData) == UnicodeTyper.syntheticEventTag {
             return
         }
         let match = hotkeyBinding.matchEvent(
@@ -868,27 +882,151 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private var acceptsCaptureHotkeys: Bool {
+        guard onboardingGate.sessionID != nil else { return true }
+        return onboardingGate.mode == .practice && (onboardingGate.activeTakeID == nil || (isRecording && routesToOnboarding(activeTakeID)))
+    }
+
+    private func resetHotkeyState() {
+        hotkeyState.reset()
+        hotkeyGeneration &+= 1
+    }
+
+    @MainActor
+    func handleOnboardingCapture(id: UUID, command: OnboardingCaptureCommand, sink: OnboardingCaptureSink?) {
+        switch command {
+        case .startPreview, .armPractice:
+            guard let sink else { return }
+            if onboardingGate.sessionID != nil {
+                let expectedGeneration = hotkeyGeneration &+ 1
+                endOnboardingCapture(.cancelled, keepPracticeArmed: false)
+                guard hotkeyGeneration == expectedGeneration else { return }
+            } else {
+                resetHotkeyState()
+                let hadNormalCapture = isRecording || speechStreamSession != nil || panel?.isVisible == true
+                discardTake()
+                if hadNormalCapture {
+                    clearVolatileText()
+                    panel?.orderOut(nil)
+                    refreshMenu()
+                }
+            }
+            guard licenseManager.canDictate else {
+                sink(.failed("Your trial has expired. Activate a license to use dictation."))
+                return
+            }
+            onboardingGate.arm(id: id, mode: command == .startPreview ? .preview : .practice)
+            onboardingCaptureSink = sink
+            if command == .startPreview { beginRecording() }
+        case .cancel:
+            guard onboardingGate.acceptsCommand(id: id, isCancel: true) else { return }
+            endOnboardingCapture(.cancelled, keepPracticeArmed: false)
+        case .press, .release, .finish:
+            guard onboardingGate.acceptsCommand(id: id, isCancel: false), acceptsCaptureHotkeys else { return }
+            let now = ProcessInfo.processInfo.systemUptime
+            switch command {
+            case .press:
+                handleHotkeyAction(hotkeyState.hotkeyDownDecision(at: now, consumePress: false).action)
+            case .release:
+                handleHotkeyAction(hotkeyState.hotkeyUpDecision(at: now).action)
+            default:
+                resetHotkeyState()
+                endRecording()
+            }
+        }
+    }
+
+    private func routesToOnboarding(_ takeID: UInt64) -> Bool {
+        onboardingGate.outputRoute(activeTakeID: activeTakeID, takeID: takeID) == .localOnly
+    }
+
+    private func sendOnboardingEvent(_ event: OnboardingCaptureEvent, takeID: UInt64) {
+        guard onboardingGate.acceptsEvent(activeTakeID: activeTakeID, eventTakeID: takeID),
+              let sink = onboardingCaptureSink else { return }
+        MainActor.assumeIsolated { sink(event) }
+    }
+
+    private func endOnboardingCapture(_ event: OnboardingCaptureEvent, keepPracticeArmed: Bool) {
+        guard let sink = onboardingCaptureSink else { return }
+        previewStop?.cancel()
+        previewStop = nil
+        if onboardingGate.activeTakeID != nil { discardTake() }
+        onboardingGate.endTake(keepPracticeArmed: keepPracticeArmed)
+        if onboardingGate.sessionID == nil {
+            onboardingCaptureSink = nil
+            resetHotkeyState()
+        }
+        MainActor.assumeIsolated { sink(event) }
+    }
+
     private func beginRecording(handsFree: Bool = false) {
         guard !isRecording else { return }
         guard licenseManager.canDictate else {
-            hotkeyState.reset()
-            MainActor.assumeIsolated { showSettings(.about) }
+            if onboardingGate.sessionID != nil {
+                endOnboardingCapture(.failed("Your trial has expired. Activate a license to use dictation."), keepPracticeArmed: false)
+            } else {
+                resetHotkeyState()
+                MainActor.assumeIsolated { showSettings(.about) }
+            }
             return
         }
-        activeTakeID &+= 1
-        let takeID = activeTakeID
+        let takeID = activeTakeID &+ 1
+        if onboardingGate.sessionID != nil && !onboardingGate.beginTake(takeID: takeID) { return }
+        activeTakeID = takeID
+        if let previous = speechStreamSession {
+            speechStreamSession = nil
+            Task { await previous.cancel() }
+        }
         isRecording = true
         isHandsFree = handsFree
         takeModel = model
         takeEngine = speechEngine
-        takeStreaming = takeEngine.supportsStreaming && (handsFree || streaming)
+        takeStreaming = takeEngine.supportsStreaming && (onboardingGate.mode == .preview || handsFree || streaming)
         captureLock.lock()
+        captureWorkID = takeID
         samples.removeAll(keepingCapacity: true)
         sampleBaseFrame = 0
+        takeHasVoice = false
         captureLock.unlock()
-        lastErrorMessage = nil
-        refreshMenu()
-        showPanel("Listening", handsFree: handsFree)
+        if onboardingGate.sessionID != nil {
+            let engineStatus = Transcriber.engineStatus(for: takeEngine, stateDirectory: stateDirectory)
+            if takeEngine == .whisperCpp && !ModelCatalog.isInstalled(name: takeModel, modelsDir: modelsDirectory) {
+                failTake("Could not start dictation", detail: "Download a whisper.cpp model to use dictation.", takeID: takeID)
+                return
+            }
+            guard engineStatus.isAvailable else {
+                failTake("Could not start dictation", detail: engineStatus.summary, takeID: takeID)
+                return
+            }
+            switch AVCaptureDevice.authorizationStatus(for: .audio) {
+            case .authorized:
+                break
+            case .notDetermined:
+                AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+                    DispatchQueue.main.async {
+                        guard let self, self.activeTakeID == takeID, self.isRecording else { return }
+                        if granted {
+                            self.startAudioQueue(takeID: takeID, handsFree: handsFree)
+                        } else {
+                            self.failTake("Could not start microphone", detail: "Allow microphone access in System Settings.", takeID: takeID)
+                        }
+                    }
+                }
+                return
+            default:
+                failTake("Could not start microphone", detail: "Allow microphone access in System Settings.", takeID: takeID)
+                return
+            }
+        } else {
+            lastErrorMessage = nil
+            refreshMenu()
+            showPanel("Listening", handsFree: handsFree)
+        }
+        startAudioQueue(takeID: takeID, handsFree: handsFree)
+    }
+
+    private func startAudioQueue(takeID: UInt64, handsFree: Bool) {
+        let isOnboardingTake = routesToOnboarding(takeID)
         do {
             var format = AudioStreamBasicDescription(mSampleRate: defaultInputSampleRate(),
                 mFormatID: kAudioFormatLinearPCM,
@@ -910,31 +1048,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 speechStreamSession = session
                 liveSession = session
                 let sampleRate = Double(captureSampleRate)
-                Task { [weak self] in
+                Task { @MainActor [weak self] in
+                    guard let self, self.activeTakeID == takeID else { return }
                     do {
                         try await session.start(
                             sampleRate: sampleRate,
-                            onVolatile: { text in
+                            onVolatile: { [weak self] text in
                                 DispatchQueue.main.async {
                                     guard let self, self.activeTakeID == takeID else { return }
-                                    self.updateVolatileText(text)
+                                    if self.routesToOnboarding(takeID) {
+                                        self.sendOnboardingEvent(.volatile(text), takeID: takeID)
+                                    } else {
+                                        self.updateVolatileText(text)
+                                    }
                                 }
                             },
-                            onFinal: { piece in
+                            onFinal: { [weak self] piece in
                                 DispatchQueue.main.async {
                                     guard let self, self.activeTakeID == takeID else { return }
                                     let trimmed = piece.trimmingCharacters(in: .whitespacesAndNewlines)
                                     if !trimmed.isEmpty { self.transcript.append(trimmed) }
-                                    self.insertFinalText(piece)
+                                    self.publishCommittedText(piece, takeID: takeID)
                                 }
                             }
                         )
                     } catch {
-                        self?.logMessage("speechAnalyzer live stream start failed error=\(error.localizedDescription)")
-                        DispatchQueue.main.async {
-                            guard let self, self.activeTakeID == takeID else { return }
-                            self.showError("Transcription failed", detail: error.localizedDescription)
-                        }
+                        self.failTake("Transcription failed", detail: error.localizedDescription, takeID: takeID)
                     }
                 }
             } else {
@@ -955,6 +1094,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let level = rms > 0 ? 20 * log10(Double(rms)) : -120
                 let now = timestamp.pointee.mFlags.contains(.hostTimeValid) ? AVAudioTime.seconds(forHostTime: timestamp.pointee.mHostTime) : ProcessInfo.processInfo.systemUptime
                 self.captureLock.lock()
+                guard self.captureWorkID == takeID else {
+                    self.captureLock.unlock()
+                    return
+                }
                 if let liveSession {
                     let chunk = Array(UnsafeBufferPointer(start: data, count: frames))
                     self.sampleBaseFrame += frames
@@ -977,6 +1120,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.waveLastLevelTime = now
                 if level > -120 { self.waveNoiseFloor = min(level, self.waveNoiseFloor + elapsed, -22) }
                 let gate = self.waveNoiseFloor + 6
+                if level > max(-52, gate) { self.takeHasVoice = true }
                 let target = pow(min(1, max(0, (level - gate) / (-15 - gate))), 2)
                 self.waveSmoothedLevel = max(target, target + (self.waveSmoothedLevel - target) * exp(-elapsed / 0.09))
                 self.waveHeights[23] = 2 + floor(24 * self.waveSmoothedLevel + 0.5)
@@ -984,7 +1128,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.waveNextScroll = current + 1 / 14
                     for index in 0..<23 { self.waveHeights[index] = self.waveHeights[index + 1] }
                     let heights = self.waveHeights
-                    DispatchQueue.main.async { (self.panel?.contentView as? WaveformView)?.heights = heights }
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self, self.activeTakeID == takeID, self.isRecording else { return }
+                        if isOnboardingTake {
+                            self.sendOnboardingEvent(.waveform(heights.map { min(1, max(0, ($0 - 2) / 24)) }), takeID: takeID)
+                        } else {
+                            (self.panel?.contentView as? WaveformView)?.heights = heights
+                        }
+                    }
                 }
                 self.captureLock.unlock()
                 _ = AudioQueueEnqueueBuffer(queue, buffer, 0, nil)
@@ -999,18 +1150,49 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             let started = AudioQueueStart(queue, nil)
             guard started == noErr else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(started)) }
+            if isOnboardingTake {
+                if onboardingGate.mode == .preview {
+                    let sessionID = onboardingGate.sessionID
+                    let stop = DispatchWorkItem { [weak self] in
+                        guard let self, self.onboardingGate.sessionID == sessionID,
+                              self.onboardingGate.acceptsEvent(activeTakeID: self.activeTakeID, eventTakeID: takeID) else { return }
+                        self.endRecording()
+                    }
+                    previewStop = stop
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.75, execute: stop)
+                }
+                sendOnboardingEvent(.listening(handsFree: handsFree), takeID: takeID)
+            }
         } catch {
-            hotkeyState.reset()
-            cancelQuickTap()
-            showError("Could not start microphone", detail: error.localizedDescription)
+            if !isOnboardingTake {
+                resetHotkeyState()
+                cancelQuickTap()
+                showError("Could not start microphone", detail: error.localizedDescription)
+            } else {
+                failTake("Could not start microphone", detail: error.localizedDescription, takeID: takeID)
+            }
         }
     }
 
     private func cancelQuickTap() {
         guard isRecording else { return }
+        if routesToOnboarding(activeTakeID) {
+            endOnboardingCapture(.cancelled, keepPracticeArmed: true)
+            return
+        }
+        discardTake()
+        clearVolatileText()
+        panel?.orderOut(nil)
+        refreshMenu()
+    }
+
+    private func discardTake() {
         activeTakeID &+= 1
         isRecording = false
         isHandsFree = false
+        captureLock.lock()
+        captureWorkID = nil
+        captureLock.unlock()
         if let audioQueue {
             _ = AudioQueueStop(audioQueue, true)
             _ = AudioQueueDispose(audioQueue, true)
@@ -1026,9 +1208,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if let liveSession {
             Task { await liveSession.cancel() }
         }
-        clearVolatileText()
-        panel?.orderOut(nil)
-        refreshMenu()
     }
 
     private func defaultInputSampleRate() -> Double {
@@ -1049,8 +1228,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func endRecording() {
         guard isRecording else { return }
         let takeID = activeTakeID
+        let isOnboardingTake = routesToOnboarding(takeID)
         isRecording = false
         isHandsFree = false
+        previewStop?.cancel()
+        previewStop = nil
         releasedAt = Date()
         if let audioQueue {
             _ = AudioQueueStop(audioQueue, true)
@@ -1059,9 +1241,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         captureLock.lock()
         let liveSession = speechStreamSession
-        speechStreamSession = nil
         let totalFrames = sampleBaseFrame + samples.count
-        segmenter?.flush(frame: totalFrames, now: ProcessInfo.processInfo.systemUptime)
+        let shortOrSilent = isOnboardingTake && (!takeHasVoice || Double(totalFrames) / Double(captureSampleRate) < hotkeyState.maxTapDuration)
+        if !shortOrSilent {
+            segmenter?.flush(frame: totalFrames, now: ProcessInfo.processInfo.systemUptime)
+        }
         let audio = takeStreaming ? [] : samples
         let rate = captureSampleRate
         let streamingEnabled = takeStreaming
@@ -1071,74 +1255,112 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         samples.removeAll(keepingCapacity: true)
         sampleBaseFrame = 0
         captureLock.unlock()
-        refreshMenu()
+        if shortOrSilent {
+            endOnboardingCapture(.finished(""), keepPracticeArmed: true)
+            return
+        }
+        if !isOnboardingTake { refreshMenu() }
         guard totalFrames > 0 else {
+            speechStreamSession = nil
             if let liveSession { Task { await liveSession.cancel() } }
             clearVolatileText()
             panel?.orderOut(nil)
             return
         }
-        showPanel("Transcribing…", handsFree: false)
+        if isOnboardingTake {
+            sendOnboardingEvent(.transcribing, takeID: takeID)
+            guard activeTakeID == takeID else { return }
+        } else {
+            showPanel("Transcribing…", handsFree: false)
+        }
         if let liveSession {
-            Task { [weak self] in
+            Task { @MainActor [weak self] in
+                guard self?.hasCaptureWork(takeID) == true else { return }
                 do {
                     let wholeTake = try await liveSession.finish()
-                    DispatchQueue.main.async {
+                    DispatchQueue.main.async { [weak self] in
                         guard let self, self.activeTakeID == takeID else { return }
-                        self.clearVolatileText()
+                        self.speechStreamSession = nil
                         let finalText = wholeTake.isEmpty ? self.transcript.joined(separator: " ") : wholeTake
-                        self.copyTake(finalText)
-                        self.recordCompletedTake(text: finalText)
-                        self.defaults.set(String(format: "%.1f s", Date().timeIntervalSince(self.releasedAt ?? Date())), forKey: "last")
-                        self.panel?.orderOut(nil)
-                        self.refreshMenu()
+                        if !isOnboardingTake { self.clearVolatileText() }
+                        self.completeTake(finalText, takeID: takeID)
                     }
                 } catch {
-                    self?.logMessage("speechAnalyzer live stream finish failed error=\(error.localizedDescription)")
-                    DispatchQueue.main.async {
+                    DispatchQueue.main.async { [weak self] in
                         guard let self, self.activeTakeID == takeID else { return }
-                        self.clearVolatileText()
-                        self.showError("Transcription failed", detail: error.localizedDescription)
-                        self.refreshMenu()
+                        if !isOnboardingTake { self.clearVolatileText() }
+                        self.failTake("Transcription failed", detail: error.localizedDescription, takeID: takeID)
                     }
                 }
             }
         } else if streamingEnabled {
-            streamQueue.async {
-                DispatchQueue.main.async {
-                    guard self.activeTakeID == takeID else { return }
-                    let wholeTake = self.transcript.joined(separator: " ")
-                    self.copyTake(wholeTake)
-                    self.recordCompletedTake(text: wholeTake)
-                    self.defaults.set(String(format: "%.1f s", Date().timeIntervalSince(self.releasedAt ?? Date())), forKey: "last")
-                    self.panel?.orderOut(nil)
-                    self.refreshMenu()
+            streamQueue.async { [weak self] in
+                DispatchQueue.main.async { [weak self] in
+                    guard let self, self.activeTakeID == takeID else { return }
+                    self.completeTake(self.transcript.joined(separator: " "), takeID: takeID)
                 }
             }
         } else {
-            DispatchQueue.global(qos: .userInitiated).async {
+            DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+                guard let self, self.hasCaptureWork(takeID) else { return }
                 do {
                     let result = try Transcriber.transcribe(samples: audio, sampleRate: rate, model: modelForTake, stateDirectory: stateDirectory, engine: engineForTake)
                     DispatchQueue.main.async {
                         guard self.activeTakeID == takeID else { return }
-                        self.defaults.set(String(format: "%.1f s", result.elapsed), forKey: "last")
                         self.transcript = result.text.isEmpty ? [] : [result.text]
-                        self.insertFinalText(result.text)
-                        self.copyTake(result.text)
-                        self.recordCompletedTake(text: result.text)
-                        self.panel?.orderOut(nil)
-                        self.refreshMenu()
+                        self.publishCommittedText(result.text, takeID: takeID)
+                        self.completeTake(result.text, takeID: takeID, elapsed: result.elapsed)
                     }
                 } catch {
-                    self.logMessage("transcribe failed model=\(modelForTake) error=\(error.localizedDescription)")
                     DispatchQueue.main.async {
-                        guard self.activeTakeID == takeID else { return }
-                        self.showError("Transcription failed", detail: error.localizedDescription)
-                        self.refreshMenu()
+                        self.failTake("Transcription failed", detail: error.localizedDescription, takeID: takeID)
                     }
                 }
             }
         }
+    }
+
+    private func publishCommittedText(_ piece: String, takeID: UInt64) {
+        guard activeTakeID == takeID else { return }
+        if routesToOnboarding(takeID) {
+            if !piece.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                sendOnboardingEvent(.committed(piece), takeID: takeID)
+            }
+        } else {
+            insertFinalText(piece)
+        }
+    }
+
+    private func completeTake(_ text: String, takeID: UInt64, elapsed: TimeInterval? = nil) {
+        guard activeTakeID == takeID else { return }
+        if routesToOnboarding(takeID) {
+            let transcript = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if onboardingGate.shouldRecordTrialCompletion(takeID: takeID, transcript: transcript) {
+                MainActor.assumeIsolated { recordCompletedTake(text: transcript) }
+            }
+            endOnboardingCapture(.finished(transcript), keepPracticeArmed: true)
+            return
+        }
+        copyTake(text)
+        MainActor.assumeIsolated { recordCompletedTake(text: text) }
+        defaults.set(String(format: "%.1f s", elapsed ?? Date().timeIntervalSince(releasedAt ?? Date())), forKey: "last")
+        panel?.orderOut(nil)
+        refreshMenu()
+    }
+
+    private func failTake(_ title: String, detail: String, takeID: UInt64) {
+        guard activeTakeID == takeID else { return }
+        if routesToOnboarding(takeID) {
+            endOnboardingCapture(.failed("\(title): \(detail)"), keepPracticeArmed: false)
+        } else {
+            showError(title, detail: detail)
+        }
+    }
+
+    private func hasCaptureWork(_ takeID: UInt64) -> Bool {
+        captureLock.lock()
+        defer { captureLock.unlock() }
+        return captureWorkID == takeID
     }
 
     @MainActor
@@ -1161,7 +1383,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let rate = captureSampleRate
         let modelForTake = takeModel
         let engineForTake = takeEngine
-        streamQueue.async {
+        streamQueue.async { [weak self] in
+            guard let self, self.hasCaptureWork(takeID) else { return }
             do {
                 let result = try Transcriber.transcribe(samples: audio, sampleRate: rate, model: modelForTake, stateDirectory: stateDirectory, engine: engineForTake)
                 guard !result.text.isEmpty else { return }
@@ -1169,13 +1392,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     guard self.activeTakeID == takeID else { return }
                     let prefix = self.transcript.isEmpty ? "" : " "
                     self.transcript.append(result.text)
-                    self.insertFinalText(prefix + result.text)
+                    self.publishCommittedText(prefix + result.text, takeID: takeID)
                 }
             } catch {
-                self.logMessage("stream segment failed model=\(modelForTake) error=\(error.localizedDescription)")
                 DispatchQueue.main.async {
-                    guard self.activeTakeID == takeID else { return }
-                    self.showError("Transcription failed", detail: error.localizedDescription)
+                    self.failTake("Transcription failed", detail: error.localizedDescription, takeID: takeID)
                 }
             }
         }
