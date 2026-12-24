@@ -15,6 +15,7 @@ struct OnboardingAudioView: View {
     private let onContinue: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorScheme) private var colorScheme
     @State private var micStatus = AVCaptureDevice.authorizationStatus(for: .audio)
     @State private var initialized = false
     @State private var enginesExpanded = false
@@ -45,11 +46,13 @@ struct OnboardingAudioView: View {
         self.onContinue = onContinue
     }
 
-    private var appleAvailable: Bool {
-        if #available(macOS 26.0, *) {
-            return SpeechAnalyzerEngine.status().isAvailable
-        }
+    private var isTahoeOrLater: Bool {
+        if #available(macOS 26.0, *) { return true }
         return false
+    }
+
+    private var appleAvailable: Bool {
+        isTahoeOrLater && SpeechAnalyzerEngine.status().isAvailable
     }
 
     private var modelName: String { requestedModelName ?? controller.activeModelName }
@@ -77,24 +80,26 @@ struct OnboardingAudioView: View {
     }
 
     private var canContinue: Bool {
-        canPreview && (isPassedForCurrentEngine || !committed.isEmpty)
+        isPassedForCurrentEngine && !listening && !transcribing
     }
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 0) {
-                setupHeading("Audio", icon: "waveform")
-                    .padding(.bottom, 20)
+        setupScreen(onBack: onBack, onContinue: onContinue, canContinue: canContinue) { _ in
+            VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("Audio")
+                        .font(.system(size: 26, weight: .bold))
+                        .accessibilityAddTraits(.isHeader)
+                    Text("Allow microphone access and confirm live transcription.")
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.bottom, 4)
+
                 engineCard
                 microphoneCard
-                    .padding(.top, 15)
-                setupFooter(onBack: onBack, onContinue: onContinue, canContinue: canContinue, backLeading: true) {
-                    EmptyView()
-                }
             }
             .padding(.top, 28)
-            .padding(.horizontal, 34)
-            .padding(.bottom, 30)
         }
         .onAppear {
             if !initialized {
@@ -102,7 +107,7 @@ struct OnboardingAudioView: View {
                 if appleAvailable, controller.isEnginePreferencePristine, controller.speechEngine != .speechAnalyzer {
                     changeEngine(.speechAnalyzer)
                 }
-                enginesExpanded = !appleAvailable || !engineReady
+                enginesExpanded = !engineReady
             }
             refreshMicrophone()
             processPreviewEvent()
@@ -128,7 +133,6 @@ struct OnboardingAudioView: View {
         }
         .onChange(of: previewEnvelope?.seq) { _, _ in processPreviewEvent() }
         .onChange(of: controller.speechEngine) { _, _ in
-            if !engineReady { enginesExpanded = true }
             if !isPassedForCurrentEngine {
                 didAttemptPreview = false
                 resetPreview()
@@ -142,73 +146,75 @@ struct OnboardingAudioView: View {
     }
 
     private var engineCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            if !appleAvailable {
-                HStack(alignment: .top, spacing: 10) {
-                    Image(systemName: "apple.logo").font(.title2).accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("Upgrade to macOS 26 Tahoe.").font(.callout.weight(.semibold))
-                        Text("Unlock SpeechAnalyzer, the fastest on-device engine on Mac.")
-                            .font(.callout)
+        VStack(alignment: .leading, spacing: 8) {
+            if !isTahoeOrLater {
+                Label {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Upgrade to macOS 26 Tahoe for SpeechAnalyzer").fontWeight(.semibold)
+                        Text("Use a local fallback engine below on older macOS versions.")
                     }
+                } icon: {
+                    Image(systemName: "apple.logo").font(.system(size: 20))
                 }
-                .foregroundStyle(Color.accentColor)
+                .font(.system(size: 12.5))
+                .foregroundStyle(setupBlueInk(colorScheme))
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(10)
-                .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 9))
-            }
-            if appleAvailable {
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .background(setupBlueFill(colorScheme), in: RoundedRectangle(cornerRadius: 11))
+            } else {
                 HStack(spacing: 12) {
                     Image(systemName: engineIcon)
-                        .foregroundStyle(Color.accentColor)
-                        .frame(width: 35, height: 35)
-                        .background(Color.accentColor.opacity(0.13), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        .frame(width: 32, height: 32)
+                        .background(setupInset(colorScheme), in: RoundedRectangle(cornerRadius: 9))
                         .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(controller.speechEngine.displayName).font(.system(size: 14, weight: .semibold))
-                        Text(controller.speechEngine == .speechAnalyzer
-                             ? "The fastest on-device engine on Mac. No reason to change it."
-                             : "SpeechAnalyzer delivers the fastest native experience on Tahoe.")
-                            .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        Text("Speech engine:").foregroundStyle(.secondary)
+                        Text(controller.speechEngine.displayName).fontWeight(.semibold)
+                        if controller.speechEngine == .speechAnalyzer && appleAvailable {
+                            Text("Recommended")
+                                .font(.system(size: 11.5, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 2)
+                                .background(setupInset(colorScheme), in: Capsule())
+                        }
                     }
-                    Spacer(minLength: 8)
-                    Button(enginesExpanded ? "Hide engines" : "Change engine…") {
-                        enginesExpanded.toggle()
-                    }
-                    .buttonStyle(.link)
-                    .font(.system(size: 12, weight: .medium))
+                    .font(.system(size: 13.5))
+                    .accessibilityElement(children: .combine)
+                    Spacer(minLength: 0)
+                    Button(enginesExpanded ? "Hide" : "Change…") { enginesExpanded.toggle() }
+                        .buttonStyle(.link)
+                        .font(.system(size: 12.5))
+                        .accessibilityValue(enginesExpanded ? "Expanded" : "Collapsed")
                 }
             }
-            if enginesExpanded || !appleAvailable {
-                if appleAvailable {
-                    engineChoice(.speechAnalyzer, detail: "Native streaming · Apple speech assets only", available: true)
-                }
-                engineChoice(.whisperCpp, detail: "Local .bin model · VAD streaming with whisper-server or whisper-cli")
+
+            if enginesExpanded || !isTahoeOrLater {
+                engineChoice(.speechAnalyzer, detail: "Fastest native on-device streaming on macOS 26 Tahoe", available: appleAvailable)
+                engineChoice(.whisperCpp, detail: "Local .bin model with streaming transcription")
                 if controller.speechEngine == .whisperCpp {
                     whisperModels.padding(.leading, 24)
                 }
                 engineChoice(.parakeet, detail: ParakeetEngine.status().isAvailable
-                             ? "Parakeet TDT v3 · ~480 MB · Apple Silicon (arm64) · FluidAudio · Batch only"
+                             ? "Apple Silicon batch transcription · ~480 MB"
                              : ParakeetEngine.status().summary,
                              available: ParakeetEngine.status().isAvailable)
-                if appleAvailable {
-                    Text("Other engines miss Tahoe’s fastest native experience.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(Color.accentColor)
-                        .padding(.top, 2)
-                }
             }
+
             if controller.speechEngine == .whisperCpp {
-                let hasBinary = controller.hasReadyLocalSetup().hasExecutable
-                Label(hasBinary ? "whisper.cpp executable ready" : "Install whisper-cli or whisper-server.",
-                      systemImage: hasBinary ? "checkmark.circle" : "exclamationmark.circle")
-                    .font(.caption)
-                    .foregroundStyle(hasBinary ? Color.secondary : Color.orange)
-                Label(hasSelectedModel ? "Selected model ready" : "Download the selected Whisper model.",
-                      systemImage: hasSelectedModel ? "checkmark.circle" : "exclamationmark.circle")
-                    .font(.caption)
-                    .foregroundStyle(hasSelectedModel ? Color.secondary : Color.orange)
+                if !controller.hasReadyLocalSetup().hasExecutable {
+                    Label("Install whisper-cli or whisper-server.", systemImage: "exclamationmark.circle")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+                if let downloading = controller.downloadingModelName {
+                    whisperDownload(downloading)
+                } else if !hasSelectedModel && !enginesExpanded && isTahoeOrLater {
+                    Label("Download the selected Whisper model.", systemImage: "exclamationmark.circle")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
                 if let error = controller.downloadError, error != previousDownloadError {
                     setupError(error)
                 }
@@ -224,7 +230,8 @@ struct OnboardingAudioView: View {
                 setupError(error)
             }
         }
-        .padding(16)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 13)
         .setupCard()
     }
 
@@ -238,7 +245,7 @@ struct OnboardingAudioView: View {
 
     private func engineChoice(_ engine: SpeechEngine, detail: String, available: Bool = true) -> some View {
         let selected = controller.speechEngine == engine
-        return VStack(alignment: .leading, spacing: 8) {
+        return VStack(alignment: .leading, spacing: 5) {
             Divider()
             Button {
                 changeEngine(engine)
@@ -247,7 +254,7 @@ struct OnboardingAudioView: View {
                     Image(systemName: selected ? "largecircle.fill.circle" : "circle")
                         .foregroundStyle(selected ? Color.accentColor : Color.secondary)
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(engine.displayName).font(.callout.weight(.semibold))
+                        Text(engine.displayName).font(.system(size: 13, weight: .semibold))
                         Text(detail).font(.caption).foregroundStyle(.secondary)
                     }
                     Spacer(minLength: 0)
@@ -262,7 +269,6 @@ struct OnboardingAudioView: View {
 
     private var whisperModels: some View {
         let model = ModelCatalog.builtIn.first { $0.name == modelName }
-        let progress = controller.downloadProgress.isFinite ? min(max(controller.downloadProgress, 0), 1) : 0
         return VStack(alignment: .leading, spacing: 7) {
             Picker("Whisper model", selection: Binding(get: { modelName }, set: { changeModel($0) })) {
                 ForEach(ModelCatalog.builtIn, id: \.name) { model in
@@ -278,14 +284,7 @@ struct OnboardingAudioView: View {
             if let model {
                 Text(model.summary).font(.caption).foregroundStyle(.secondary)
             }
-            if let downloading = controller.downloadingModelName {
-                ProgressView(value: progress) {
-                    Text("Downloading \(ModelCatalog.builtIn.first { $0.name == downloading }?.displayName ?? downloading)…")
-                } currentValueLabel: {
-                    Text(progress, format: .percent.precision(.fractionLength(0))).monospacedDigit()
-                }
-                Button("Cancel Download", action: controller.cancel)
-            } else if let model, !hasSelectedModel {
+            if let model, !hasSelectedModel, controller.downloadingModelName == nil {
                 Button("Download Model") {
                     previousDownloadError = nil
                     controller.download(model)
@@ -294,93 +293,119 @@ struct OnboardingAudioView: View {
         }
     }
 
-    private var microphoneCard: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                HStack(spacing: 5) {
-                    Text("Microphone").font(.system(size: 14, weight: .semibold))
-                    if micStatus == .authorized {
-                        Text("✓")
-                            .font(.system(size: 15, weight: .bold))
-                            .foregroundStyle(Color(nsColor: .systemGreen))
-                            .accessibilityLabel("Granted")
-                    }
-                }
-                Spacer()
-                if micStatus == .notDetermined {
-                    Button("Grant Microphone", action: requestMicrophone)
-                        .buttonStyle(OnboardingButtonStyle(.primary))
-                } else if micStatus != .authorized {
-                    Button("Open Privacy & Settings") { openSetupPrivacy("Microphone") }
-                        .buttonStyle(OnboardingButtonStyle(.native))
-                } else if !listening && !transcribing && (isPassedForCurrentEngine || !committed.isEmpty) {
-                    Button("Test again") { startPreview() }
-                        .buttonStyle(.link)
-                        .font(.system(size: 12, weight: .medium))
-                        .disabled(!canPreview)
-                } else if !listening && !transcribing && previewMessage != nil {
-                    Button("Retry") { startPreview() }
-                        .buttonStyle(OnboardingButtonStyle(.native))
-                        .disabled(!canPreview)
-                }
+    private func whisperDownload(_ name: String) -> some View {
+        let progress = controller.downloadProgress.isFinite ? min(max(controller.downloadProgress, 0), 1) : 0
+        let displayName = ModelCatalog.builtIn.first { $0.name == name }?.displayName ?? name
+        return HStack(alignment: .center, spacing: 12) {
+            ProgressView(value: progress) {
+                Text("Downloading \(displayName)…")
+            } currentValueLabel: {
+                Text(progress, format: .percent.precision(.fractionLength(0))).monospacedDigit()
             }
-            .frame(minHeight: 34)
-
-            transcriptBox
-
-            ZStack {
-                Color.clear
-                if listening || transcribing {
-                    DictationWaveformPill(
-                        isHandsFree: false,
-                        isTranscribing: transcribing,
-                        samples: bars,
-                        reduceMotion: reduceMotion
-                    )
-                } else if let previewMessage, !previewMessage.isEmpty {
-                    Text(previewMessage)
-                        .font(.system(size: 12))
-                        .foregroundStyle(Color(nsColor: .secondaryLabelColor))
-                        .multilineTextAlignment(.center)
-                } else if micStatus == .authorized && engineReady && !committed.isEmpty {
-                    HStack(spacing: 5) {
-                        Image(systemName: "checkmark.circle.fill")
-                            .foregroundStyle(Color(nsColor: .systemGreen))
-                        Text("Microphone working.")
-                            .foregroundStyle(Color(nsColor: .secondaryLabelColor))
-                    }
-                    .font(.system(size: 12, weight: .medium))
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .frame(height: 52)
+            Button("Cancel Download", action: controller.cancel)
         }
-        .padding(.horizontal, 17)
-        .padding(.vertical, 16)
-        .setupCard(radius: 15)
+    }
+
+    private var microphoneCard: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 12) {
+                Label("Microphone", systemImage: "mic")
+                    .font(.system(size: 15, weight: .semibold))
+                    .accessibilityAddTraits(.isHeader)
+                Spacer()
+                if canContinue {
+                    setupStatus("Microphone ready", active: true, colorScheme: colorScheme)
+                }
+                if canContinue || (canPreview && previewMessage != nil) {
+                    Button(canContinue ? "Test again" : "Retry", action: startPreview)
+                        .buttonStyle(.link)
+                        .font(.system(size: 12.5))
+                }
+            }
+            .frame(minHeight: 26)
+
+            if micStatus == .authorized {
+                VStack(alignment: .leading, spacing: 0) {
+                    transcriptBox
+                    ZStack {
+                        if listening || transcribing {
+                            DictationWaveformPill(
+                                isHandsFree: false,
+                                isTranscribing: transcribing,
+                                samples: bars,
+                                reduceMotion: reduceMotion
+                            )
+                        }
+                    }
+                    .frame(maxWidth: .infinity)
+                    .frame(height: 52)
+                    .padding(.top, 10)
+
+                    Text(microphoneStatus)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.secondary)
+                        .frame(minHeight: 20, alignment: .topLeading)
+                        .padding(.top, 8)
+                }
+            } else {
+                VStack(spacing: 12) {
+                    setupBadge("mic", size: 52, iconSize: 24, colorScheme: colorScheme)
+                    Text(micStatus == .notDetermined
+                         ? "Grant access so Rage Dictation can hear you and run a quick live test."
+                         : "Allow Rage Dictation to use your microphone in Privacy & Security.")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .frame(maxWidth: 340)
+                    if micStatus == .notDetermined {
+                        Button("Allow Microphone Access", action: requestMicrophone)
+                            .buttonStyle(OnboardingButtonStyle(.primary, large: true))
+                            .keyboardShortcut(.defaultAction)
+                    } else {
+                        Button("Open Microphone Settings") { openSetupPrivacy("Microphone") }
+                            .buttonStyle(OnboardingButtonStyle(.primary, large: true))
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: 162)
+            }
+        }
+        .padding(.horizontal, 24)
+        .padding(.top, 22)
+        .padding(.bottom, 20)
+        .frame(minHeight: 244, alignment: .topLeading)
+        .setupCard(radius: 16)
+    }
+
+    private var microphoneStatus: String {
+        if let previewMessage { return previewMessage }
+        if canContinue { return "Transcription verified. Your result stays saved as you move between steps." }
+        if listening { return "Listening live — keep speaking or pause to finish." }
+        return "Speak a short sentence to verify transcription."
     }
 
     private var transcriptBox: some View {
-        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        let shape = RoundedRectangle(cornerRadius: 12, style: .continuous)
         return ScrollView {
             transcriptContent
                 .frame(maxWidth: .infinity, alignment: .topLeading)
                 .multilineTextAlignment(.leading)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 12)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
         }
-        .frame(maxWidth: .infinity, minHeight: 84, maxHeight: 84, alignment: .topLeading)
-        .background(Color(nsColor: .quaternaryLabelColor).opacity(0.22), in: shape)
+        .frame(height: 84, alignment: .topLeading)
+        .background(setupInset(colorScheme), in: shape)
         .overlay(shape.strokeBorder(Color(nsColor: .separatorColor).opacity(0.35), lineWidth: 1))
+        .accessibilityLabel("Microphone transcript")
     }
 
     @ViewBuilder
     private var transcriptContent: some View {
-        if !committed.isEmpty || !volatile.isEmpty {
-            let tail = volatile.isEmpty ? "" : (committed.isEmpty ? volatile : " \(volatile)")
-            (Text(committed).foregroundColor(.primary)
+        let text = canContinue ? controller.passedAudioPreviewTranscript : committed
+        if !text.isEmpty || !volatile.isEmpty {
+            let tail = volatile.isEmpty ? "" : (text.isEmpty ? volatile : " \(volatile)")
+            (Text(text).foregroundColor(.primary)
                 + Text(tail).foregroundColor(.secondary))
-                .font(.system(size: 14))
+                .font(.system(size: 14.5))
         } else {
             Text(placeholderText)
                 .font(.system(size: 13))
@@ -389,11 +414,6 @@ struct OnboardingAudioView: View {
     }
 
     private var placeholderText: String {
-        switch micStatus {
-        case .notDetermined: return "Waiting for microphone access…"
-        case .authorized: break
-        default: return "Microphone access is off. Allow Rage Dictation in Privacy & Security."
-        }
         if !engineReady { return "Waiting for the speech engine to be ready…" }
         if transcribing { return "Transcribing…" }
         if listening { return "Listening… Say a few words." }
@@ -459,6 +479,7 @@ struct OnboardingAudioView: View {
         lastProcessedSeq = previewEnvelope?.seq
         didAttemptPreview = true
         resetPreview()
+        listening = true
         onRetry()
     }
 
@@ -542,6 +563,7 @@ struct OnboardingKeyboardView: View {
     private let onBack: () -> Void
     private let onContinue: () -> Void
 
+    @Environment(\.colorScheme) private var colorScheme
     @State private var accessibilityTrusted = AXIsProcessTrusted()
     @State private var keyboardActivated = false
     @State private var attemptedAutoSelect = false
@@ -564,42 +586,49 @@ struct OnboardingKeyboardView: View {
     }
 
     var body: some View {
-        GeometryReader { geometry in
-            ScrollView {
-                VStack(alignment: .leading, spacing: 0) {
-                    setupHeading("Keyboard", icon: "keyboard")
-                        .padding(.bottom, 20)
-                    if geometry.size.width >= 680 {
-                        HStack(alignment: .center, spacing: 23) {
-                            settingsInstructions.frame(width: (geometry.size.width - 91) * 0.63)
-                            keyboardDetails.frame(maxWidth: .infinity, alignment: .leading)
-                        }
-                    } else {
-                        VStack(alignment: .leading, spacing: 16) {
-                            settingsInstructions
-                            keyboardDetails
-                        }
+        setupScreen(onBack: onBack, onContinue: onContinue, canContinue: canContinue) { size in
+            let wide = size.width >= 640
+            let layout = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: 12))
+                              : AnyLayout(VStackLayout(spacing: 12))
+
+            VStack(spacing: 14) {
+                VStack(spacing: 5) {
+                    HStack(spacing: 11) {
+                        setupBadge("keyboard", size: 38, iconSize: 21, colorScheme: colorScheme, active: canContinue)
+                        Text("Add Rage Dictation Keyboard")
+                            .font(.system(size: wide ? 25 : 21, weight: .bold))
+                            .accessibilityAddTraits(.isHeader)
                     }
-                    setupFooter(onBack: onBack, onContinue: onContinue, canContinue: canContinue) {
-                        Button("Need Accessibility instead?") { controller.showAccessibilityBackup = true }
-                            .buttonStyle(.plain)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(Color(nsColor: .secondaryLabelColor))
-                    }
+                    Text("Types into any app natively—no Accessibility permission needed.")
+                        .font(.system(size: 13.5))
+                        .foregroundStyle(.secondary)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, 28)
-                .padding(.horizontal, 34)
-                .padding(.bottom, 30)
+
+                layout {
+                    keyboardStep(1, action: "Click **Edit…**", image: "step1-edit",
+                                 aspect: 472 / 126, wide: wide, ring: CGRect(x: 0.841, y: 0.305, width: 0.140, height: 0.262))
+                    keyboardStep(2, action: "Click **+**", image: "step2-plus",
+                                 aspect: 640 / 469, wide: wide, ring: CGRect(x: 0.006, y: 0.906, width: 0.066, height: 0.090))
+                    keyboardStep(3, action: "Select **Rage Dictation** → **Add**", image: "step3-add",
+                                 aspect: 564 / 392, wide: wide, ring: CGRect(x: 0.830, y: 0.872, width: 0.144, height: 0.092))
+                }
+                .frame(maxWidth: wide ? .infinity : 440)
+                .accessibilityElement(children: .contain)
+                .accessibilityLabel("How to add Rage Dictation in System Settings")
+
+                keyboardDetails
             }
+            .multilineTextAlignment(.center)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, minHeight: size.height)
         }
         .onAppear {
-            refreshKeyboard()
             refreshAccessibility()
+            refreshKeyboard()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            refreshKeyboard()
             refreshAccessibility()
+            refreshKeyboard()
         }
         .onReceive(DistributedNotificationCenter.default().publisher(
             for: Notification.Name(rawValue: kTISNotifyEnabledKeyboardInputSourcesChanged as String)
@@ -619,248 +648,137 @@ struct OnboardingKeyboardView: View {
 
     private var keyboardDetails: some View {
         let status = controller.inputMethodStatus
-        return VStack(alignment: .leading, spacing: 14) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Why Keyboard instead of Accessibility?")
-                    .font(.system(size: 18, weight: .semibold))
-                    .fixedSize(horizontal: false, vertical: true)
-                Text("Apple’s native Input Method types at your cursor. You never need to grant system-wide Accessibility access.")
-                    .font(.system(size: 13))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Button("Open Keyboard Settings", action: openKeyboardSettings)
-                .buttonStyle(OnboardingButtonStyle(keyboardActivated && !choseAccessibility ? .native : .primary))
-            keyboardStatusChip(keyboardActivated ? "Activated" : "Waiting for Keyboard…", active: keyboardActivated)
+        return VStack(spacing: 8) {
+            Button("Add Keyboard in System Settings", action: openKeyboardSettings)
+                .buttonStyle(OnboardingButtonStyle(canContinue ? .native : .primary, large: true))
+
             if choseAccessibility {
-                Text(accessibilityTrusted ? "Using Accessibility." : "Restore Accessibility access to continue.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-            } else if keyboardActivated && (status.isSelected || (status.isConnected && status.hasActiveClient)) {
-                Text("Rage Dictation added under English.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color.accentColor)
-            } else if keyboardActivated {
-                Text("Rage Dictation added under English. Select it from the Input menu to switch to it.")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-            } else if status.isInstalled {
+                setupStatus(accessibilityTrusted ? "Accessibility Granted" : "Waiting for Accessibility…",
+                            active: accessibilityTrusted, colorScheme: colorScheme)
+            } else {
+                setupStatus(keyboardActivated ? "Keyboard Activated" : "Waiting for Keyboard…",
+                            active: keyboardActivated, colorScheme: colorScheme)
+            }
+
+            Button("Need Accessibility instead?") { controller.showAccessibilityBackup = true }
+                .buttonStyle(.link)
+                .font(.system(size: 12.5, weight: .medium))
+                .foregroundStyle(.secondary)
+
+            if !choseAccessibility, status.isInstalled, !status.isRegistered {
                 Text(status.summary)
                     .font(.system(size: 11))
                     .foregroundStyle(.secondary)
+            } else if !choseAccessibility, keyboardActivated, !status.isSelected,
+                      !(status.isConnected && status.hasActiveClient) {
+                Text("Select Rage Dictation from the Input menu to switch to it.")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
             }
-            if let error = controller.inputMethodError {
+            if let error = controller.inputMethodError, !choseAccessibility {
                 setupError(error)
             }
         }
     }
 
-    private func keyboardStatusChip(_ title: String, active: Bool) -> some View {
-        let dotColor = active ? Color(nsColor: .systemGreen) : Color(nsColor: .secondaryLabelColor)
-        let textColor = active ? Color(nsColor: .systemGreen) : Color(nsColor: .secondaryLabelColor)
-        let fill = active
-            ? Color(nsColor: .systemGreen).opacity(0.14)
-            : Color(nsColor: .quaternaryLabelColor).opacity(0.28)
-        return HStack(spacing: 7) {
-            Circle()
-                .fill(dotColor)
-                .frame(width: 7, height: 7)
-            Text(title)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(textColor)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
-        .background(fill, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
-    }
+    private func keyboardStep(
+        _ number: Int, action: LocalizedStringKey, image name: String, aspect: CGFloat, wide: Bool, ring: CGRect
+    ) -> some View {
+        let matte = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        let matteColor = colorScheme == .dark
+            ? Color(red: 24 / 255, green: 26 / 255, blue: 30 / 255)
+            : Color(red: 30 / 255, green: 32 / 255, blue: 36 / 255)
+        let ringColor = Color(red: 90 / 255, green: 200 / 255, blue: 250 / 255)
+        let imageInset: CGFloat = wide ? 7 : 5
+        let maximumImageHeight: CGFloat = wide ? 150 : 122
 
-    private var settingsInstructions: some View {
-        VStack(spacing: 11) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(spacing: 10) {
-                    HStack(spacing: 4) {
-                        Circle().fill(Color(red: 1.0, green: 0.376, blue: 0.349)).frame(width: 7, height: 7)
-                        Circle().fill(Color(red: 1.0, green: 0.741, blue: 0.180)).frame(width: 7, height: 7)
-                        Circle().fill(Color(red: 0.157, green: 0.784, blue: 0.251)).frame(width: 7, height: 7)
-                    }
-                    Text("System Settings")
-                        .font(.system(size: 11, weight: .semibold))
-                    Spacer()
+        return VStack(alignment: .leading, spacing: 8) {
+            GeometryReader { matteGeometry in
+                if let image = OnboardingResources.keyboardStepImage(named: name) {
+                    let width = min(max(0, matteGeometry.size.width - 2 * imageInset), maximumImageHeight * aspect)
+                    let height = width / aspect
+                    Image(nsImage: image)
+                        .resizable()
+                        .frame(width: width, height: height)
+                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                        .overlay {
+                            GeometryReader { imageGeometry in
+                                // The HTML positions the ring relative to the fitted image, excluding the matte.
+                                let size = imageGeometry.size
+                                let width = size.width * ring.width
+                                let height = size.height * ring.height
+                                let outline = RoundedRectangle(cornerRadius: number == 2 ? min(width, height) / 2 : 6)
+                                outline
+                                    .inset(by: -2)
+                                    .strokeBorder(Color(red: 10 / 255, green: 132 / 255, blue: 1).opacity(0.35), lineWidth: 2)
+                                    .overlay {
+                                        outline.strokeBorder(ringColor, lineWidth: 2)
+                                            .shadow(color: ringColor.opacity(0.45), radius: 5)
+                                    }
+                                    .frame(width: width, height: height)
+                                    .position(x: size.width * ring.midX, y: size.height * ring.midY)
+                            }
+                        }
+                        .position(x: matteGeometry.size.width / 2, y: matteGeometry.size.height / 2)
                 }
-                .padding(.horizontal, 11)
-                .padding(.vertical, 9)
-                .background(Color(nsColor: .quaternaryLabelColor).opacity(0.22))
-                Divider()
-                HStack(alignment: .top, spacing: 0) {
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack(spacing: 4) {
-                            instructionNumber(1)
-                            Text("Keyboard").fontWeight(.bold)
-                        }
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 5)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .foregroundStyle(Color.accentColor)
-                        .background(Color.accentColor.opacity(0.13), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                        Text("General").padding(.horizontal, 5).padding(.vertical, 4)
-                        Text("Accessibility").padding(.horizontal, 5).padding(.vertical, 4)
-                        Text("Privacy & Security").padding(.horizontal, 5).padding(.vertical, 4)
-                    }
-                    .foregroundStyle(.secondary)
-                    .frame(width: 118, alignment: .leading)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 9)
-                    .frame(maxHeight: .infinity, alignment: .topLeading)
-                    .background(Color(nsColor: .quaternaryLabelColor).opacity(0.18))
-                    Divider()
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("Keyboard")
-                            .font(.system(size: 14, weight: .bold))
-                            .padding(.bottom, 1)
-                        HStack {
-                            Text("Key repeat rate")
-                            Spacer()
-                            Text("Slow ━━━●━ Fast")
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 5)
-                        .background(Color(nsColor: .quaternaryLabelColor).opacity(0.2), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color(nsColor: .separatorColor).opacity(0.35), lineWidth: 1))
-                        HStack(spacing: 4) {
-                            instructionNumber(2)
-                            Text("Input Sources")
-                            Spacer()
-                            Text("Edit…")
-                                .font(.system(size: 10))
-                                .padding(.horizontal, 7)
-                                .padding(.vertical, 3)
-                                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-                                .overlay(RoundedRectangle(cornerRadius: 5, style: .continuous).strokeBorder(Color(nsColor: .separatorColor).opacity(0.55), lineWidth: 1))
-                        }
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 5)
-                        .background(Color(nsColor: .quaternaryLabelColor).opacity(0.2), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous).strokeBorder(Color(nsColor: .separatorColor).opacity(0.35), lineWidth: 1))
-                        Spacer()
-                    }
-                    .padding(10)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                }
-                .frame(minHeight: 244)
             }
-            .overlay(alignment: .topTrailing) {
-                settingsPicker
-                    .padding(.leading, 58)
-                    .padding(.top, 143)
-                    .padding(.trailing, 9)
-            }
-            .font(.system(size: 10))
-            .frame(minHeight: 277)
-            .setupCard(radius: 13)
-            .shadow(color: .black.opacity(0.08), radius: 10, y: 4)
+            .frame(height: wide ? 164 : 132)
+            .background(matteColor, in: matte)
+            .clipShape(matte)
+            .overlay(matte.strokeBorder(colorScheme == .dark ? .white.opacity(0.08) : .black.opacity(0.16), lineWidth: 1))
             .accessibilityHidden(true)
 
-            Text("Keyboard → Input Sources → Edit… → + → English → Rage Dictation")
-                .multilineTextAlignment(.center)
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-        }
-    }
-
-    private var settingsPicker: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("Input Sources").fontWeight(.semibold)
-                Spacer()
-                HStack(spacing: 4) {
-                    instructionNumber(3)
-                    Image(systemName: "plus").font(.caption.weight(.semibold))
-                }
+            HStack(spacing: 7) {
+                Text("\(number)")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundStyle(setupBlueInk(colorScheme))
+                    .frame(width: 19, height: 19)
+                    .background(setupBlueFill(colorScheme), in: Circle())
+                Text(action)
+                    .font(.system(size: 12, weight: .semibold))
+                    .multilineTextAlignment(.leading)
             }
-            HStack(alignment: .top, spacing: 9) {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("English")
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
-                    Text("French").foregroundStyle(.secondary).padding(.leading, 5)
-                }
-                Divider()
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("ABC").foregroundStyle(.secondary)
-                    HStack(spacing: 4) {
-                        instructionNumber(4)
-                        Image(systemName: "waveform")
-                        Text("Rage Dictation").fontWeight(.semibold)
-                    }
-                    .padding(4)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 4))
-                }
-            }
-            .padding(5)
-            .fixedSize(horizontal: false, vertical: true)
-            .setupCard(radius: 5)
-            Text(keyboardActivated ? "Added" : "Add")
-                .fontWeight(.semibold)
-                .foregroundStyle(.white)
-                .padding(.horizontal, 13)
-                .padding(.vertical, 3)
-                .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 4))
-                .frame(maxWidth: .infinity, alignment: .trailing)
+            .padding(.horizontal, 2)
+            .accessibilityElement(children: .combine)
         }
-        .padding(8)
-        .setupCard(radius: 9, background: Color(nsColor: .windowBackgroundColor))
-        .shadow(color: .black.opacity(0.12), radius: 5, y: 2)
-    }
-
-    private func instructionNumber(_ number: Int) -> some View {
-        Text("\(number)")
-            .font(.system(size: 9, weight: .bold))
-            .foregroundStyle(.white)
-            .frame(width: 15, height: 15)
-            .background(Color(red: 0.031, green: 0.471, blue: 0.922), in: Circle())
+        .padding(9)
+        .padding(.bottom, 1)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .setupCard(radius: 14)
     }
 
     private var accessibilitySheet: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("Accessibility backup").font(.title3.weight(.semibold))
-            Text("Grant broad system-wide access only if you need global hotkeys and typing outside text fields, or want to suppress the macOS Dictation popup when you double-tap Right ⌘.")
-            Text("Rage Dictation checks permission with `AXIsProcessTrusted()` and uses a `CGEvent` tap.")
+        VStack(spacing: 14) {
+            setupBadge("shield", size: 52, iconSize: 26, colorScheme: colorScheme, active: accessibilityTrusted)
+            Text("Use Accessibility Instead")
+                .font(.system(size: 20, weight: .bold))
+                .accessibilityAddTraits(.isHeader)
+            Text("Prefer not to add a keyboard? Grant Accessibility access once so Rage Dictation can type directly into your apps.")
+                .font(.system(size: 13.5))
                 .foregroundStyle(.secondary)
-            setupStatus(accessibilityTrusted ? "Accessibility granted" : "Waiting for Accessibility…", active: accessibilityTrusted)
-            if !accessibilityTrusted {
-                Text("Allow Rage Dictation in Privacy & Security to use this backup.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            HStack {
-                Button("Open Accessibility Settings") { openSetupPrivacy("Accessibility") }
-                    .buttonStyle(.link)
-                Spacer()
-                Button("Done") { controller.showAccessibilityBackup = false }
-                    .keyboardShortcut(.cancelAction)
-                Button("Use Accessibility") {
-                    guard AXIsProcessTrusted() else {
-                        refreshAccessibility()
-                        return
-                    }
-                    choseAccessibility = true
-                    controller.selectTextInsertionMode(.accessibility)
-                    controller.onPermissionsUpdated()
-                    controller.showAccessibilityBackup = false
+                .frame(maxWidth: 340)
+
+            if accessibilityTrusted {
+                setupStatus("Accessibility Granted", active: true, colorScheme: colorScheme)
+            } else {
+                Button("Request Accessibility Access") {
+                    _ = AXIsProcessTrustedWithOptions([kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary)
+                    refreshAccessibility()
                 }
-                .buttonStyle(.borderedProminent)
-                .disabled(!accessibilityTrusted)
+                .buttonStyle(OnboardingButtonStyle(.primary, large: true))
             }
+
+            Button(accessibilityTrusted ? "Done" : "Cancel") { controller.showAccessibilityBackup = false }
+                .buttonStyle(OnboardingButtonStyle(.native))
+                .keyboardShortcut(.cancelAction)
         }
-        .padding(20)
-        .frame(width: 480)
+        .multilineTextAlignment(.center)
+        .padding(26)
+        .frame(width: 440)
         .onAppear { refreshAccessibility() }
-        .task {
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(1200))
+        .task(id: accessibilityTrusted) {
+            while !accessibilityTrusted {
+                try? await Task.sleep(for: .milliseconds(600))
                 guard !Task.isCancelled else { return }
                 refreshAccessibility()
             }
@@ -897,67 +815,102 @@ struct OnboardingKeyboardView: View {
 
     private func refreshAccessibility() {
         let trusted = AXIsProcessTrusted()
-        if trusted != accessibilityTrusted {
-            accessibilityTrusted = trusted
-            controller.onPermissionsUpdated()
+        let trustChanged = trusted != accessibilityTrusted
+        accessibilityTrusted = trusted
+        if trusted, controller.showAccessibilityBackup {
+            choseAccessibility = true
+            if controller.textInsertionMode != .accessibility {
+                controller.selectTextInsertionMode(.accessibility)
+            }
         }
+        if trustChanged { controller.onPermissionsUpdated() }
     }
 }
 
-private func setupHeading(_ title: String, icon: String) -> some View {
-    HStack(spacing: 11) {
-        Image(systemName: icon)
-            .font(.system(size: 17, weight: .semibold))
-            .foregroundStyle(Color.accentColor)
-            .frame(width: 35, height: 35)
-            .background(Color.accentColor.opacity(0.13), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .accessibilityHidden(true)
-        Text(title)
-            .font(.system(size: 30, weight: .bold))
-    }
-    .accessibilityElement(children: .combine)
-    .accessibilityAddTraits(.isHeader)
-}
-
-private func setupFooter<Leading: View>(
+private func setupScreen<Content: View>(
     onBack: @escaping () -> Void,
     onContinue: @escaping () -> Void,
     canContinue: Bool,
-    backLeading: Bool = false,
-    @ViewBuilder leading: () -> Leading
+    @ViewBuilder content: (CGSize) -> Content
 ) -> some View {
-    HStack(spacing: 8) {
-        if backLeading {
+    VStack(spacing: 0) {
+        GeometryReader { viewport in
+            ScrollView {
+                content(viewport.size)
+                    .padding(.horizontal, 34)
+                    .frame(maxWidth: .infinity, alignment: .topLeading)
+            }
+        }
+
+        HStack(spacing: 8) {
             Button("Back", action: onBack)
                 .buttonStyle(OnboardingButtonStyle(.native))
-        } else {
-            leading()
+            Spacer()
+            Button("Continue", action: onContinue)
+                .buttonStyle(OnboardingButtonStyle(canContinue ? .primary : .native))
+                .disabled(!canContinue)
         }
-        Spacer()
-        if !backLeading {
-            Button("Back", action: onBack)
-                .buttonStyle(OnboardingButtonStyle(.native))
-        }
-        Button("Continue", action: onContinue)
-            .buttonStyle(OnboardingButtonStyle(canContinue ? .primary : .native))
-            .disabled(!canContinue)
+        .padding(.horizontal, 34)
+        .padding(.top, 20)
+        .padding(.bottom, 26)
     }
-    .padding(.top, 23)
 }
 
-private func setupStatus(_ title: String, active: Bool) -> some View {
-    let color = active ? Color(nsColor: .systemGreen) : Color(nsColor: .systemOrange)
-    return Label {
+private func setupBadge(
+    _ icon: String, size: CGFloat, iconSize: CGFloat, colorScheme: ColorScheme, active: Bool = false
+) -> some View {
+    Image(systemName: icon)
+        .font(.system(size: iconSize, weight: .medium))
+        .foregroundStyle(active ? setupGreenInk(colorScheme) : setupBlueInk(colorScheme))
+        .frame(width: size, height: size)
+        .background(
+            active ? setupGreenFill(colorScheme) : setupBlueFill(colorScheme),
+            in: RoundedRectangle(cornerRadius: size == 38 ? 11 : 15)
+        )
+        .accessibilityHidden(true)
+}
+
+private func setupBlueInk(_ colorScheme: ColorScheme) -> Color {
+    colorScheme == .dark
+        ? Color(red: 140 / 255, green: 200 / 255, blue: 1)
+        : Color(red: 0, green: 95 / 255, blue: 196 / 255)
+}
+
+private func setupBlueFill(_ colorScheme: ColorScheme) -> Color {
+    colorScheme == .dark
+        ? Color(red: 10 / 255, green: 132 / 255, blue: 1).opacity(0.18)
+        : Color(red: 0, green: 122 / 255, blue: 1).opacity(0.11)
+}
+
+private func setupGreenInk(_ colorScheme: ColorScheme) -> Color {
+    colorScheme == .dark
+        ? Color(red: 106 / 255, green: 229 / 255, blue: 134 / 255)
+        : Color(red: 22 / 255, green: 118 / 255, blue: 53 / 255)
+}
+
+private func setupGreenFill(_ colorScheme: ColorScheme) -> Color {
+    colorScheme == .dark
+        ? Color(red: 48 / 255, green: 209 / 255, blue: 88 / 255).opacity(0.15)
+        : Color(red: 52 / 255, green: 199 / 255, blue: 89 / 255).opacity(0.13)
+}
+
+private func setupInset(_ colorScheme: ColorScheme) -> Color {
+    colorScheme == .dark ? .white.opacity(0.06) : Color(red: 32 / 255, green: 40 / 255, blue: 62 / 255).opacity(0.048)
+}
+
+private func setupStatus(_ title: String, active: Bool, colorScheme: ColorScheme) -> some View {
+    HStack(spacing: 6) {
+        Image(systemName: active ? "checkmark" : "circle.fill")
+            .font(.system(size: active ? 11 : 7, weight: .semibold))
+            .foregroundStyle(active ? setupGreenInk(colorScheme) : Color(nsColor: .systemOrange))
+            .accessibilityHidden(true)
         Text(title)
-    } icon: {
-        Image(systemName: active ? "checkmark.circle.fill" : "circle.fill")
-            .font(.system(size: active ? 12 : 7))
-            .foregroundStyle(color)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(active ? setupGreenInk(colorScheme) : .secondary)
     }
-        .font(.caption.weight(.semibold))
-        .padding(.horizontal, 9)
-        .padding(.vertical, 5)
-        .background(color.opacity(0.18), in: Capsule())
+    .padding(.horizontal, active ? 10 : 12)
+    .padding(.vertical, 5)
+    .background(active ? setupGreenFill(colorScheme) : setupInset(colorScheme), in: Capsule())
 }
 
 private func setupError(_ message: String) -> some View {
@@ -974,21 +927,25 @@ private func openSetupPrivacy(_ pane: String) {
 }
 
 private extension View {
-    func setupCard(radius: CGFloat = 15, background: Color? = nil) -> some View {
-        modifier(SetupCardModifier(radius: radius, background: background))
+    func setupCard(radius: CGFloat = 16) -> some View {
+        modifier(SetupCardModifier(radius: radius))
     }
 }
 
 private struct SetupCardModifier: ViewModifier {
     let radius: CGFloat
-    let background: Color?
     @Environment(\.colorScheme) private var colorScheme
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
-        let fill = background ?? (colorScheme == .dark ? Color.white.opacity(0.055) : Color(nsColor: .controlBackgroundColor))
+        let fill = colorScheme == .dark
+            ? Color(red: 52 / 255, green: 54 / 255, blue: 62 / 255).opacity(0.76)
+            : Color.white.opacity(0.84)
+        let border = colorScheme == .dark
+            ? Color.white.opacity(0.11)
+            : Color(red: 28 / 255, green: 36 / 255, blue: 54 / 255).opacity(0.10)
         content
             .background(fill, in: shape)
-            .overlay(shape.strokeBorder(Color(nsColor: .separatorColor).opacity(colorScheme == .dark ? 0.55 : 0.6), lineWidth: 1))
+            .overlay(shape.strokeBorder(border, lineWidth: 1))
     }
 }
