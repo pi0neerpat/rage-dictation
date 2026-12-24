@@ -132,7 +132,7 @@ struct OnboardingFlowView: View {
         case .intro:
             return EdgeInsets(top: 20, leading: 24, bottom: 27, trailing: 24)
         case .practice:
-            return EdgeInsets(top: 24, leading: 34, bottom: 24, trailing: 34)
+            return EdgeInsets(top: 28, leading: 34, bottom: 26, trailing: 34)
         default:
             return EdgeInsets(top: 28, leading: 34, bottom: 30, trailing: 34)
         }
@@ -309,8 +309,6 @@ struct OnboardingFlowView: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 5) {
-                            terminalPrompt("claude")
-                            Text("Claude Code").foregroundStyle(.white.opacity(0.64))
                             ForEach(practiceState.committedPhrases.indices, id: \.self) { index in
                                 terminalPrompt(practiceState.committedPhrases[index])
                             }
@@ -329,7 +327,7 @@ struct OnboardingFlowView: View {
                         proxy.scrollTo("currentPrompt", anchor: .bottom)
                     }
                 }
-                .frame(height: 224)
+                .frame(height: 222)
             }
 
             ZStack {
@@ -359,21 +357,24 @@ struct OnboardingFlowView: View {
                 .padding(.top, 4)
             }
 
-            HStack {
+            Spacer(minLength: 0)
+
+            HStack(spacing: 8) {
+                Button("Back") { navigate(to: .keyboard) }
+                    .buttonStyle(OnboardingButtonStyle(.native))
                 Spacer()
                 Button("Continue") { navigate(to: .ready) }
                     .buttonStyle(OnboardingButtonStyle(practiceState.progress.isComplete ? .primary : .native))
                     .disabled(!practiceState.progress.isComplete)
             }
-            .padding(.top, 23)
+            .padding(.top, 20)
         }
     }
 
     private var practiceChecklist: some View {
         HStack(spacing: 10) {
-            practiceModeChip("Hold to talk", complete: practiceState.progress.completedHoldToTalk)
-            practiceModeChip("Double-press hands-free", complete: practiceState.progress.completedHandsFree)
-            Spacer()
+            practiceModeChip("1 Hold \(controller.hotkeyBinding.displayName)", complete: practiceState.progress.completedHoldToTalk)
+            practiceModeChip("2 Double-press hands-free", complete: practiceState.progress.completedHandsFree)
         }
     }
 
