@@ -40,6 +40,7 @@ public struct TakeTextOutput {
     public private(set) var transcript = ""
     private let mode: TextInsertionMode?
     private let handsFree: Bool
+    private var didFinish = false
     private var defersInsertion: Bool { mode == .inputMethod && !handsFree }
 
     public init(mode: TextInsertionMode?, handsFree: Bool) {
@@ -57,10 +58,12 @@ public struct TakeTextOutput {
         return defersInsertion ? nil : piece
     }
 
-    public mutating func finish() -> String? {
-        guard defersInsertion, !transcript.isEmpty else { return nil }
-        defer { transcript = "" }
-        return transcript
+    public mutating func finish(finalText: String = "") -> String? {
+        guard defersInsertion, !didFinish else { return nil }
+        didFinish = true
+        let text = finalText.isEmpty ? transcript : finalText
+        transcript = ""
+        return text.isEmpty ? nil : text
     }
 }
 

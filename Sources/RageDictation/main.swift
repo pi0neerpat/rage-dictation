@@ -1250,6 +1250,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         previewStop = nil
         releasedAt = Date()
         if let audioQueue {
+            _ = AudioQueueFlush(audioQueue)
             _ = AudioQueueStop(audioQueue, true)
             _ = AudioQueueDispose(audioQueue, true)
             self.audioQueue = nil
@@ -1303,7 +1304,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 } catch {
                     DispatchQueue.main.async { [weak self] in
                         guard let self, self.activeTakeID == takeID else { return }
-                        if !isOnboardingTake { self.clearVolatileText() }
+                        if !isOnboardingTake {
+                            self.clearVolatileText()
+                            if let insertion = self.takeOutput.finish() {
+                                self.insertFinalText(insertion)
+                                self.copyTake(insertion)
+                            }
+                        }
                         self.failTake("Transcription failed", detail: error.localizedDescription, takeID: takeID)
                     }
                 }
@@ -1356,7 +1363,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             endOnboardingCapture(.finished(transcript), keepPracticeArmed: true)
             return
         }
-        if let insertion = takeOutput.finish() { insertFinalText(insertion) }
+        if let insertion = takeOutput.finish(finalText: text) { insertFinalText(insertion) }
         copyTake(text)
         MainActor.assumeIsolated { recordCompletedTake(text: text) }
         defaults.set(String(format: "%.1f s", elapsed ?? Date().timeIntervalSince(releasedAt ?? Date())), forKey: "last")
@@ -1435,14 +1442,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         if textInsertionMode == .inputMethod {
-            if let response = InputMethodIPC.send(.commit(text: text)), response.ok && response.activeClient {
+            let response = InputMethodIPC.send(.commit(text: text))
+            if let response, response.ok && response.activeClient {
                 return
             }
             if AXIsProcessTrusted() {
                 logMessage("IMK insert unavailable; falling back to Accessibility CGEvent typing")
                 UnicodeTyper.type(text)
             } else {
-                logMessage("IMK insert skipped: Rage Dictation Input Method is not active in the focused text field")
+                let detail = response?.error ?? "Could not confirm Keyboard Input Method insertion"
+                if lastErrorMessage == nil { lastErrorMessage = detail }
+                logMessage(detail)
                 refreshMenu()
             }
             return

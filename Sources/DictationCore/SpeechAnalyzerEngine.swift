@@ -117,7 +117,7 @@ public final class SpeechAnalyzerStreamingSession: @unchecked Sendable {
     private let lock = NSLock()
     private var pendingSamples: [Float] = []
     private var isStopped = false
-    private var finalizedSegments: [String] = []
+    private var finalizedTranscript = ""
     private var startError: Error?
 
     #if canImport(Speech)
@@ -185,9 +185,8 @@ public final class SpeechAnalyzerStreamingSession: @unchecked Sendable {
                             onVolatile("")
                             guard !cleaned.isEmpty else { continue }
                             let insertion: String? = self?.withLock { state in
-                                let previous = state.finalizedSegments.joined(separator: " ")
-                                let piece = Self.joinChunk(previous: previous, next: cleaned)
-                                state.finalizedSegments.append(cleaned)
+                                let piece = Self.joinChunk(previous: state.finalizedTranscript, next: cleaned)
+                                state.finalizedTranscript += piece
                                 return piece
                             }
                             if let insertion, !insertion.isEmpty {
@@ -279,7 +278,7 @@ public final class SpeechAnalyzerStreamingSession: @unchecked Sendable {
             if let consumer = state.consumer {
                 try await consumer.value
             }
-            return withLock { $0.finalizedSegments.joined(separator: " ") }
+            return withLock { $0.finalizedTranscript }
         }
         #endif
         throw TranscriptionError.engineUnavailable(SpeechAnalyzerEngine.status().summary)
@@ -321,19 +320,14 @@ public final class SpeechAnalyzerStreamingSession: @unchecked Sendable {
     @available(macOS 26.0, *)
     private func drainPendingLocked(flushRemainder: Bool) {
         lock.lock()
+        // Startup and capture can drain concurrently. Convert and yield in capture order.
+        defer { lock.unlock() }
         guard let continuation = _continuation as? AsyncStream<AnalyzerInput>.Continuation,
-              let sourceFormat, let targetFormat, let converter else {
-            lock.unlock()
-            return
-        }
+              let sourceFormat, let targetFormat, let converter else { return }
         let count = pendingSamples.count
-        guard count > 0, (flushRemainder || count >= Self.minChunkFrames) else {
-            lock.unlock()
-            return
-        }
+        guard count > 0, (flushRemainder || count >= Self.minChunkFrames) else { return }
         let chunk = pendingSamples
         pendingSamples.removeAll(keepingCapacity: true)
-        lock.unlock()
 
         guard let inputBuffer = AVAudioPCMBuffer(pcmFormat: sourceFormat, frameCapacity: AVAudioFrameCount(chunk.count)),
               let channel = inputBuffer.floatChannelData?[0] else { return }

@@ -79,4 +79,30 @@ final class HoldToTalkInputMethodTests: XCTestCase {
         XCTAssertNil(output.volatileCommand("unfinished"))
         XCTAssertNil(output.finish())
     }
+
+    func testHoldCommitsFinalResultEvenWithoutIncrementalCallbacks() {
+        var output = TakeTextOutput(mode: .inputMethod, handsFree: false)
+        XCTAssertEqual(output.finish(finalText: "Hello, world!"), "Hello, world!")
+        XCTAssertNil(output.finish(finalText: "Hello, world!"))
+    }
+
+    func testHoldPrefersCompleteFinalResultOverAnIncrementalPrefix() {
+        var output = TakeTextOutput(mode: .inputMethod, handsFree: false)
+        XCTAssertNil(output.append("Hello"))
+        XCTAssertEqual(output.finish(finalText: "Hello, world!"), "Hello, world!")
+    }
+
+    func testHoldCanRecoverConfirmedTextWhenFinalizationFails() {
+        var output = TakeTextOutput(mode: .inputMethod, handsFree: false)
+        XCTAssertNil(output.append("Hello"))
+        XCTAssertNil(output.volatileCommand(" world"))
+        XCTAssertEqual(output.finish(), "Hello")
+        XCTAssertNil(output.finish())
+    }
+
+    func testHandsFreeDoesNotReplayTheFinalResult() {
+        var output = TakeTextOutput(mode: .inputMethod, handsFree: true)
+        XCTAssertEqual(output.append("Hello"), "Hello")
+        XCTAssertNil(output.finish(finalText: "Hello"))
+    }
 }
