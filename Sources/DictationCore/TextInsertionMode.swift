@@ -36,6 +36,34 @@ public enum InputMethodCommand: Codable, Equatable, Sendable {
     case clear
 }
 
+public struct TakeTextOutput {
+    public private(set) var transcript = ""
+    private let mode: TextInsertionMode?
+    private let handsFree: Bool
+    private var defersInsertion: Bool { mode == .inputMethod && !handsFree }
+
+    public init(mode: TextInsertionMode?, handsFree: Bool) {
+        self.mode = mode
+        self.handsFree = handsFree
+    }
+
+    public func volatileCommand(_ text: String) -> InputMethodCommand? {
+        guard mode == .inputMethod, handsFree else { return nil }
+        return text.isEmpty ? .clear : .marked(text: text)
+    }
+
+    public mutating func append(_ piece: String) -> String? {
+        transcript += piece
+        return defersInsertion ? nil : piece
+    }
+
+    public mutating func finish() -> String? {
+        guard defersInsertion, !transcript.isEmpty else { return nil }
+        defer { transcript = "" }
+        return transcript
+    }
+}
+
 public struct InputMethodResponse: Codable, Equatable, Sendable {
     public let ok: Bool
     public let activeClient: Bool

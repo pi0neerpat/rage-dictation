@@ -183,7 +183,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var audioQueue: AudioQueueRef?
     private let callbackQueue = DispatchQueue(label: "rage-dictation.capture")
     private let streamQueue = DispatchQueue(label: "rage-dictation.transcription")
-    private var transcript: [String] = []
+    private var takeOutput = TakeTextOutput(mode: nil, handsFree: false)
     private var lastWaveUpdate = 0.0
     private var waveNoiseFloor = -45.0
     private var waveSmoothedLevel = 0.0
@@ -996,6 +996,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         isRecording = true
         isHandsFree = handsFree
+        let localMode = onboardingGate.sessionID != nil || (vmBridgeEnabled && isFrontmostTartVM()) ? nil : textInsertionMode
+        takeOutput = TakeTextOutput(mode: localMode, handsFree: handsFree)
         takeModel = model
         takeEngine = speechEngine
         takeStreaming = takeEngine.supportsStreaming && (onboardingGate.mode == .preview || handsFree || streaming)
@@ -1051,7 +1053,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 mBytesPerPacket: 4, mFramesPerPacket: 1, mBytesPerFrame: 4,
                 mChannelsPerFrame: 1, mBitsPerChannel: 32, mReserved: 0)
             captureSampleRate = Int(format.mSampleRate)
-            transcript.removeAll(keepingCapacity: true)
             waveNoiseFloor = -45
             waveSmoothedLevel = 0
             waveLastLevelTime = nil
@@ -1082,10 +1083,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                             },
                             onFinal: { [weak self] piece in
                                 DispatchQueue.main.async {
-                                    guard let self, self.activeTakeID == takeID else { return }
-                                    let trimmed = piece.trimmingCharacters(in: .whitespacesAndNewlines)
-                                    if !trimmed.isEmpty { self.transcript.append(trimmed) }
-                                    self.publishCommittedText(piece, takeID: takeID)
+                                    self?.publishCommittedText(piece, takeID: takeID)
                                 }
                             }
                         )
@@ -1298,7 +1296,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     DispatchQueue.main.async { [weak self] in
                         guard let self, self.activeTakeID == takeID else { return }
                         self.speechStreamSession = nil
-                        let finalText = wholeTake.isEmpty ? self.transcript.joined(separator: " ") : wholeTake
+                        let finalText = wholeTake.isEmpty ? self.takeOutput.transcript : wholeTake
                         if !isOnboardingTake { self.clearVolatileText() }
                         self.completeTake(finalText, takeID: takeID)
                     }
@@ -1314,7 +1312,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             streamQueue.async { [weak self] in
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.activeTakeID == takeID else { return }
-                    self.completeTake(self.transcript.joined(separator: " "), takeID: takeID)
+                    self.completeTake(self.takeOutput.transcript, takeID: takeID)
                 }
             }
         } else {
@@ -1324,7 +1322,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     let result = try Transcriber.transcribe(samples: audio, sampleRate: rate, model: modelForTake, stateDirectory: stateDirectory, engine: engineForTake)
                     DispatchQueue.main.async {
                         guard self.activeTakeID == takeID else { return }
-                        self.transcript = result.text.isEmpty ? [] : [result.text]
                         self.publishCommittedText(result.text, takeID: takeID)
                         self.completeTake(result.text, takeID: takeID, elapsed: result.elapsed)
                     }
@@ -1339,12 +1336,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func publishCommittedText(_ piece: String, takeID: UInt64) {
         guard activeTakeID == takeID else { return }
+        let insertion = takeOutput.append(piece)
         if routesToOnboarding(takeID) {
             if !piece.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 sendOnboardingEvent(.committed(piece), takeID: takeID)
             }
-        } else {
-            insertFinalText(piece)
+        } else if let insertion {
+            insertFinalText(insertion)
         }
     }
 
@@ -1358,6 +1356,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             endOnboardingCapture(.finished(transcript), keepPracticeArmed: true)
             return
         }
+        if let insertion = takeOutput.finish() { insertFinalText(insertion) }
         copyTake(text)
         MainActor.assumeIsolated { recordCompletedTake(text: text) }
         defaults.set(String(format: "%.1f s", elapsed ?? Date().timeIntervalSince(releasedAt ?? Date())), forKey: "last")
@@ -1407,8 +1406,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard !result.text.isEmpty else { return }
                 DispatchQueue.main.async {
                     guard self.activeTakeID == takeID else { return }
-                    let prefix = self.transcript.isEmpty ? "" : " "
-                    self.transcript.append(result.text)
+                    let prefix = self.takeOutput.transcript.isEmpty ? "" : " "
                     self.publishCommittedText(prefix + result.text, takeID: takeID)
                 }
             } catch {
@@ -1453,14 +1451,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func updateVolatileText(_ text: String) {
-        guard textInsertionMode == .inputMethod, !(vmBridgeEnabled && isFrontmostTartVM()) else { return }
-        let command: InputMethodCommand = text.isEmpty ? .clear : .marked(text: text)
+        guard let command = takeOutput.volatileCommand(text),
+              textInsertionMode == .inputMethod, !(vmBridgeEnabled && isFrontmostTartVM()) else { return }
         _ = InputMethodIPC.send(command)
     }
 
     private func clearVolatileText() {
-        guard textInsertionMode == .inputMethod, !(vmBridgeEnabled && isFrontmostTartVM()) else { return }
-        _ = InputMethodIPC.send(.clear)
+        updateVolatileText("")
     }
 
     private func type(_ text: String) {
