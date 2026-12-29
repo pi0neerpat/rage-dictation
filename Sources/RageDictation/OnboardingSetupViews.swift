@@ -775,7 +775,12 @@ struct OnboardingKeyboardView: View {
 
     private func openKeyboardSettings() {
         keyboard = KeyboardSetupState()
-        controller.installInputMethod(selectAfterInstall: false)
+        controller.refreshInputMethodStatus()
+        if InputMethodInstaller.needsInstallOrUpgrade() {
+            controller.installInputMethod(selectAfterInstall: false)
+        } else if !controller.inputMethodStatus.isRegistered {
+            controller.registerInputMethod()
+        }
         controller.openKeyboardInputSourcesSettings()
         refreshKeyboard()
     }
@@ -784,9 +789,8 @@ struct OnboardingKeyboardView: View {
         controller.refreshInputMethodStatus()
         guard !keyboard.choseAccessibility else { return }
         let status = controller.inputMethodStatus
-        if status.isEnabled && !status.isSelected && !keyboard.attemptedAutoSelect {
-            keyboard.attemptedAutoSelect = true
-            controller.selectInputMethodSource(openSettingsOnFailure: false)
+        if status.isEnabled && !status.isSelected && !keyboard.didAutoSelect {
+            keyboard.didAutoSelect = controller.selectInputMethodSource(openSettingsOnFailure: false)
         }
         keyboard.isActivated = controller.inputMethodStatus.isActivated
         if keyboard.isActivated, controller.textInsertionMode != .inputMethod {

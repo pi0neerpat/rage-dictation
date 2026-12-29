@@ -34,7 +34,7 @@ let package = Package(
         ),
         .testTarget(
             name: "DictationCoreTests",
-            dependencies: ["DictationCore"],
+            dependencies: ["DictationCore", "RageDictation"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
     ]

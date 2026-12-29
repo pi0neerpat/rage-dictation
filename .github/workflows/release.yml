@@ -86,7 +86,7 @@ jobs:
           APP="dist/Rage Dictation.app"
           DMG="dist/Rage-Dictation-$VERSION.dmg"
           codesign --verify --strict --verbose=2 \
-            -R="anchor apple generic and certificate leaf[subject.OU] = \"$APPLE_TEAM_ID\"" \
+            -R="anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$APPLE_TEAM_ID\"" \
             "$APP/Contents/Resources/RageDictationIM.app"
           codesign --verify --deep --strict --verbose=2 "$APP"
           spctl -a -vv "$APP"

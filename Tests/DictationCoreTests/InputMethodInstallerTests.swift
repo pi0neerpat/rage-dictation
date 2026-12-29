@@ -58,7 +58,7 @@ final class InputMethodInstallerTests: XCTestCase {
     }
 
     private func install() throws {
-        try Installer.installAndRegister(binaryURL: root.appendingPathComponent("missing"), installURL: installed,
+        try Installer.installAndRegister(installURL: installed,
                                          registerWithTIS: false, bundledAppURL: bundled)
     }
 

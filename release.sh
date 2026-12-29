@@ -98,7 +98,6 @@ done
 mkdir -p "$contents/Resources/Onboarding"
 cp "$onboarding"/*.png "$contents/Resources/Onboarding/"
 cp "$binary" "$contents/MacOS/$bundle_executable"
-cp "$im_binary" "$contents/MacOS/RageDictationIM"
 im_app="$contents/Resources/RageDictationIM.app"
 cat > "$work_dir/main.swift" <<'SWIFT'
 import Foundation
@@ -121,7 +120,6 @@ sign_args=(--force --sign -)
 if $signed; then
     sign_args=(--force --sign "$APPLE_IDENTITY" --options runtime --timestamp)
 fi
-codesign "${sign_args[@]}" "$contents/MacOS/RageDictationIM"
 codesign "${sign_args[@]}" "$im_app"
 codesign --verify --strict --verbose=2 "$im_app"
 codesign "${sign_args[@]}" --entitlements "$SCRIPT_DIR/entitlements.plist" "$APP_DIR"

@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import DictationCore
 import SwiftUI
 
@@ -108,7 +109,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
         self.onBuyLicense = onBuyLicense
         self.onboardingCapture = onboardingCapture
 
-        let window = NSWindow(
+        let window = SetupWindow(
             contentRect: NSRect(origin: .zero, size: SetupLayout.settingsMinSize),
             styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
@@ -119,11 +120,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
         window.collectionBehavior.insert(.moveToActiveSpace)
         super.init(window: window)
         window.delegate = self
-        let hosting = NSHostingController(rootView: SettingsContentView(controller: self))
-        hosting.sizingOptions = []
-        window.contentViewController = hosting
-        window.contentMinSize = SetupLayout.settingsMinSize
-        window.setContentSize(SetupLayout.settingsMinSize)
+        window.host(SettingsContentView(controller: self), minimumContentSize: SetupLayout.settingsMinSize)
         window.center()
     }
 
@@ -153,7 +150,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
         }
     }
 
-    func show(tab: SettingsTab, setupStep: OnboardingStep? = nil, openAccessibilityBackup: Bool = false) {
+    func show(tab: SettingsTab) {
         if let existingOnboarding = onboardingWindow {
             if tab == .setup || tab == .about {
                 suppressOnboardingCompletionOnClose = true
@@ -161,24 +158,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
             existingOnboarding.close()
         }
         if tab == .setup {
-            self.setupStep = setupStep ?? .intro
-        } else if let setupStep {
-            self.setupStep = setupStep
-        }
-        if openAccessibilityBackup {
-            showAccessibilityBackup = true
+            setupStep = .intro
         }
         selectedTab = tab
-        if tab == .setup && self.setupStep == .practice {
-            setupFocusToken &+= 1
-        }
         if let window {
             activateAndPresent(window)
         }
     }
 
-    func showOnboardingSheet() {
-        setupStep = .intro
+    func showOnboardingSheet(initialStep: OnboardingStep = .intro) {
+        setupStep = initialStep
         let window: NSWindow
         if let existing = onboardingWindow {
             window = existing
@@ -186,7 +175,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
             let styleMask: NSWindow.StyleMask = [.titled, .closable, .fullSizeContentView]
             let visibleFrame = NSScreen.main?.visibleFrame
             let windowSize = SetupLayout.onboardingSize
-            let created = NSWindow(
+            let created = SetupWindow(
                 contentRect: NSRect(origin: .zero, size: windowSize),
                 styleMask: styleMask,
                 backing: .buffered,
@@ -203,21 +192,18 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
             created.isReleasedWhenClosed = false
             created.collectionBehavior.insert(.moveToActiveSpace)
             created.delegate = self
-            let hosting = NSHostingController(
-                rootView: OnboardingFlowView(
+            created.host(
+                OnboardingFlowView(
                     controller: self,
                     isStandalone: true,
                     onDone: { [weak self] in self?.finishOnboarding() }
                 )
                 .frame(minWidth: windowSize.width, maxWidth: .infinity,
                        minHeight: windowSize.height, maxHeight: .infinity)
-                .ignoresSafeArea(.container, edges: .top)
+                .ignoresSafeArea(.container, edges: .top),
+                minimumContentSize: windowSize
             )
-            hosting.sizingOptions = []
-            created.contentViewController = hosting
-            created.contentMinSize = windowSize
             created.contentMaxSize = windowSize
-            created.setContentSize(windowSize)
             created.makeFirstResponder(nil)
             if let visibleFrame {
                 created.setFrameOrigin(NSPoint(
@@ -293,18 +279,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
     }
 
     func refreshInputMethodStatus() {
-        inputMethodStatus = InputMethodInstaller.status()
+        let status = InputMethodInstaller.status()
+        if status != inputMethodStatus {
+            inputMethodStatus = status
+        }
     }
 
     func installInputMethod(selectAfterInstall: Bool = true) {
         inputMethodError = nil
-        guard let binary = InputMethodInstaller.locateBinary() else {
-            inputMethodError = InputMethodInstallerError.binaryNotFound.localizedDescription
-            refreshInputMethodStatus()
-            return
-        }
         do {
-            try InputMethodInstaller.installAndRegister(binaryURL: binary)
+            try InputMethodInstaller.installAndRegister()
             if selectAfterInstall {
                 _ = InputMethodInstaller.selectInputSource()
             }
@@ -314,12 +298,24 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
         refreshInputMethodStatus()
     }
 
-    func selectInputMethodSource(openSettingsOnFailure: Bool = true) {
+    func registerInputMethod() {
         inputMethodError = nil
-        if !InputMethodInstaller.selectInputSource() && openSettingsOnFailure {
+        do {
+            try InputMethodInstaller.registerInputSource()
+        } catch {
+            inputMethodError = error.localizedDescription
+        }
+        refreshInputMethodStatus()
+    }
+
+    @discardableResult
+    func selectInputMethodSource(openSettingsOnFailure: Bool = true) -> Bool {
+        let selected = InputMethodInstaller.selectInputSource()
+        if !selected && openSettingsOnFailure {
             openKeyboardInputSourcesSettings()
         }
         refreshInputMethodStatus()
+        return selected
     }
 
     func openKeyboardInputSourcesSettings() {
@@ -452,6 +448,7 @@ private struct SettingsContentView: View {
     @State private var modelToDelete: WhisperModel?
     @State private var savedConfirmation = false
     @State private var licenseKey = ""
+    @State private var accessibilityTrusted = false
 
     private var tabSelection: Binding<SettingsTab> {
         Binding(
@@ -644,11 +641,30 @@ private struct SettingsContentView: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         } else {
-                            Text("Types directly into any app via CGEvent (requires Accessibility permission).")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text("Types directly into any app via CGEvent (requires Accessibility permission).")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                if !accessibilityTrusted {
+                                    HStack(spacing: 8) {
+                                        Text("Accessibility access required")
+                                            .font(.caption)
+                                            .foregroundStyle(.secondary)
+                                        Button("Request Accessibility Access") {
+                                            AccessibilityPermission.request()
+                                            refreshAccessibilityTrust()
+                                        }
+                                        .controlSize(.small)
+                                    }
+                                }
+                            }
+                            .onAppear(perform: refreshAccessibilityTrust)
+                            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                                refreshAccessibilityTrust()
+                            }
                         }
                     }
+                    .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(14)
                 }
             }
@@ -656,6 +672,11 @@ private struct SettingsContentView: View {
             .padding(.vertical, 16)
         }
         .onDisappear { controller.stopRecordingShortcut() }
+    }
+
+    private func refreshAccessibilityTrust() {
+        accessibilityTrusted = AXIsProcessTrusted()
+        controller.onPermissionsUpdated()
     }
 
     private var modelsTab: some View {

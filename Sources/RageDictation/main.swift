@@ -39,8 +39,18 @@ struct RageDictation {
             Transcriber.stopAllEngines()
             exit(status)
         }
+        let initialOnboardingStep: OnboardingStep
+        if CommandLine.arguments.contains("--onboarding"), CommandLine.arguments.contains("--onboarding-step") {
+            guard let name = value("--onboarding-step"), let step = OnboardingStep(cliName: name) else {
+                fputs("Rage Dictation: --onboarding-step requires intro, audio, keyboard, practice, or ready\n", stderr)
+                exit(2)
+            }
+            initialOnboardingStep = step
+        } else {
+            initialOnboardingStep = .intro
+        }
         let app = NSApplication.shared
-        let delegate = AppDelegate()
+        let delegate = AppDelegate(initialOnboardingStep: initialOnboardingStep)
         app.delegate = delegate
         app.setActivationPolicy(.accessory)
         withExtendedLifetime(delegate) { app.run() }
@@ -148,6 +158,13 @@ struct RageDictation {
 MainActor.assumeIsolated { RageDictation.main() }
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    private let initialOnboardingStep: OnboardingStep
+
+    init(initialOnboardingStep: OnboardingStep) {
+        self.initialOnboardingStep = initialOnboardingStep
+        super.init()
+    }
+
     private let defaults: UserDefaults = {
         if let index = CommandLine.arguments.firstIndex(of: "--defaults-suite"), index + 1 < CommandLine.arguments.count,
            let suite = UserDefaults(suiteName: CommandLine.arguments[index + 1]) { return suite }
@@ -387,7 +404,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @MainActor @objc private func openAccessibilitySettings() {
-        showSettings(.setup, setupStep: .keyboard, openAccessibilityBackup: true)
+        AccessibilityPermission.request()
     }
 
     private func updateStatusButton() {
@@ -520,17 +537,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @MainActor
-    private func showSettings(_ tab: SettingsTab, setupStep: OnboardingStep? = nil, openAccessibilityBackup: Bool = false) {
+    private func showSettings(_ tab: SettingsTab) {
         let controller = ensureSettingsController()
         refreshSettings()
-        controller.show(tab: tab, setupStep: setupStep, openAccessibilityBackup: openAccessibilityBackup)
+        controller.show(tab: tab)
     }
 
     @MainActor
     private func showOnboarding() {
         let controller = ensureSettingsController()
         refreshSettings()
-        controller.showOnboardingSheet()
+        controller.showOnboardingSheet(initialStep: initialOnboardingStep)
     }
 
     @MainActor

@@ -8,6 +8,17 @@ enum OnboardingStep: Int, CaseIterable, Equatable {
     case keyboard = 2
     case practice = 3
     case ready = 4
+
+    init?(cliName: String) {
+        switch cliName {
+        case "intro": self = .intro
+        case "audio": self = .audio
+        case "keyboard": self = .keyboard
+        case "practice": self = .practice
+        case "ready": self = .ready
+        default: return nil
+        }
+    }
 }
 
 enum OnboardingCaptureCommand: Equatable {

@@ -1,7 +1,14 @@
 import Foundation
 import XCTest
+@testable import RageDictation
 
 final class OnboardingAndSettingsUITests: XCTestCase {
+    func testOnboardingStepCLINames() {
+        let names = ["intro", "audio", "keyboard", "practice", "ready"]
+        XCTAssertEqual(names.compactMap(OnboardingStep.init(cliName:)), OnboardingStep.allCases)
+        XCTAssertNil(OnboardingStep(cliName: "--onboarding"))
+    }
+
     func testMinimumSizesFitThreeKeyboardCardsAndLongestCaption() throws {
         try checkSetupSupport("""
             let layout = SetupLayout.self
@@ -27,6 +34,41 @@ final class OnboardingAndSettingsUITests: XCTestCase {
             """)
     }
 
+    func testSetupWindowsKeepMinimumSizesAfterLayoutAndFrameChanges() throws {
+        try checkSetupSupport("""
+            _ = NSApplication.shared
+            for fixed in [true, false] {
+                let size = fixed ? SetupLayout.onboardingSize : SetupLayout.settingsMinSize
+                let style: NSWindow.StyleMask = fixed
+                    ? [.titled, .closable, .fullSizeContentView]
+                    : [.titled, .closable, .resizable]
+                let window = SetupWindow(contentRect: NSRect(origin: .zero, size: size),
+                                         styleMask: style, backing: .buffered, defer: false)
+                if fixed {
+                    window.titleVisibility = .hidden
+                    window.titlebarAppearsTransparent = true
+                    window.toolbar = NSToolbar(identifier: "test")
+                    window.toolbarStyle = .unified
+                }
+                window.host(Color.clear.frame(minWidth: size.width, minHeight: size.height),
+                            minimumContentSize: size)
+                if fixed { window.contentMaxSize = size }
+                precondition(window.level == .normal)
+                for _ in 0..<2 {
+                    RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+                    precondition(window.contentMinSize == size, "\\(window.contentMinSize) != \\(size)")
+                    precondition(window.minSize == window.frameRect(forContentRect: NSRect(origin: .zero, size: size)).size)
+                    window.setContentSize(NSSize(width: 400, height: 400))
+                    precondition(window.frame.width >= size.width)
+                    window.setFrame(NSRect(x: 0, y: 0, width: 350, height: 350), display: false)
+                    precondition(window.frame.width >= size.width)
+                    window.setFrame(NSRect(x: 0, y: 0, width: 350, height: 350), display: false, animate: false)
+                    precondition(window.frame.width >= size.width)
+                }
+            }
+            """)
+    }
+
     func testTrustedRequestDoesNotPromptOrOpenSettings() throws {
         try checkSetupSupport("""
             AccessibilityPermission.request(isTrusted: { true }, prompt: { fatalError("unexpected prompt") },
@@ -34,7 +76,7 @@ final class OnboardingAndSettingsUITests: XCTestCase {
             """)
     }
 
-    func testSavedAccessibilityDoesNotStopPollingButExplicitChoiceDoes() throws {
+    func testKeyboardPollingContinuesAfterActivationUntilUserChoosesAccessibility() throws {
         try checkSetupSupport("""
             UserDefaults.standard.register(defaults: ["textInsertionMode": "accessibility"])
             var state = KeyboardSetupState()
@@ -44,7 +86,7 @@ final class OnboardingAndSettingsUITests: XCTestCase {
             state = KeyboardSetupState()
             precondition(state.shouldPoll)
             state.isActivated = true
-            precondition(!state.shouldPoll)
+            precondition(state.shouldPoll)
             """)
     }
 

@@ -529,7 +529,7 @@ public enum InputMethodInstaller {
     }
 
     public static func installAndRegister(
-        binaryURL: URL,
+        binaryURL: URL? = nil,
         installURL: URL = defaultInstallURL,
         registerWithTIS: Bool = true,
         bundledAppURL: URL? = bundledAppURL
@@ -545,6 +545,9 @@ public enum InputMethodInstaller {
                 throw InputMethodInstallerError.invalidBundle
             }
         } else {
+            guard let binaryURL = binaryURL ?? locateBinary() else {
+                throw InputMethodInstallerError.binaryNotFound
+            }
             try assembleBundle(binaryURL: binaryURL, at: staged)
             guard try run("codesign", ["--force", "--sign", "-", staged.path]) else {
                 throw InputMethodInstallerError.signingFailed
