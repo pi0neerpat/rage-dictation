@@ -67,6 +67,18 @@ struct OnboardingFlowView: View {
     @State private var practiceState = PracticeState()
     @State private var pointerDown = false
     @State private var pointerPressSessionID: UUID?
+    @State private var showHotkeyPopover = false
+    @State private var shortcutMonitor: Any?
+
+    private var hasCompletedOnboarding: Bool {
+        controller.defaults.bool(forKey: "hasCompletedOnboarding")
+    }
+
+    private var canContinuePractice: Bool {
+        OnboardingStepProgressPolicy.canContinue(
+            stepSatisfied: practiceState.progress.isComplete, hasCompletedOnboarding: hasCompletedOnboarding
+        )
+    }
 
     init(controller: SettingsWindowController, isStandalone: Bool, showSavedBadge: Bool = false, onDone: @escaping () -> Void) {
         self.controller = controller
@@ -114,8 +126,13 @@ struct OnboardingFlowView: View {
                 cancelPreview()
                 previewEnvelope = nil
             }
+            showHotkeyPopover = false
+            stopRecordingPracticeShortcut()
             cancelPractice()
             enter(step)
+        }
+        .onChange(of: showHotkeyPopover) { _, isPresented in
+            if !isPresented { finishRecordingPracticeShortcut() }
         }
         .onChange(of: controlActiveState) { _, state in
             if state != .key {
@@ -125,10 +142,14 @@ struct OnboardingFlowView: View {
             }
         }
         .onDisappear {
+            stopRecordingPracticeShortcut()
+            showHotkeyPopover = false
             cancelCapture()
             previewEnvelope = nil
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            stopRecordingPracticeShortcut()
+            showHotkeyPopover = false
             cancelCapture()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
@@ -249,7 +270,9 @@ struct OnboardingFlowView: View {
 
     private func stepPill(_ step: OnboardingStep, title: String) -> some View {
         let selected = controller.setupStep == step
-        let reached = step.rawValue <= furthestStep.rawValue
+        let reachable = OnboardingStepProgressPolicy.canNavigate(
+            to: step, furthestStep: furthestStep, hasCompletedOnboarding: hasCompletedOnboarding
+        )
         return Button {
             navigate(to: step)
         } label: {
@@ -265,8 +288,8 @@ struct OnboardingFlowView: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
-        .disabled(!reached)
-        .opacity(reached ? 1 : 0.55)
+        .disabled(!reachable)
+        .opacity(reachable ? 1 : 0.55)
     }
 
     @ViewBuilder
@@ -359,6 +382,8 @@ struct OnboardingFlowView: View {
                 .foregroundStyle(Color(nsColor: .secondaryLabelColor))
                 .frame(minHeight: 34)
 
+            changeHotkeyButton
+
             if let error = practiceState.error {
                 HStack(spacing: 10) {
                     Text(error).foregroundStyle(Color(nsColor: .systemRed))
@@ -375,11 +400,91 @@ struct OnboardingFlowView: View {
                     .buttonStyle(OnboardingButtonStyle(.native))
                 Spacer()
                 Button("Continue") { navigate(to: .ready) }
-                    .buttonStyle(OnboardingButtonStyle(practiceState.progress.isComplete ? .primary : .native))
-                    .disabled(!practiceState.progress.isComplete)
+                    .buttonStyle(OnboardingButtonStyle(canContinuePractice ? .primary : .native))
+                    .disabled(!canContinuePractice)
             }
             .padding(.top, 20)
         }
+    }
+
+    private var changeHotkeyButton: some View {
+        Button("Change Hotkey") { showHotkeyPopover = true }
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .pointingHandCursor()
+            .popover(isPresented: $showHotkeyPopover, arrowEdge: .bottom) {
+                VStack(alignment: .leading, spacing: 8) {
+                    ForEach(HotkeyPreset.allCases, id: \.self) { preset in
+                        Button {
+                            selectPracticeHotkey(.preset(preset))
+                        } label: {
+                            HStack {
+                                Text(preset.displayName)
+                                Spacer()
+                                if controller.hotkeyBinding == .preset(preset) {
+                                    Image(systemName: "checkmark")
+                                        .accessibilityLabel("Selected")
+                                }
+                            }
+                        }
+                        .pointingHandCursor()
+                    }
+                    Divider()
+                    Button(shortcutMonitor == nil ? "Record Shortcut…" : "Press a key… (Esc to cancel)") {
+                        if shortcutMonitor == nil {
+                            startRecordingPracticeShortcut()
+                        } else {
+                            finishRecordingPracticeShortcut()
+                        }
+                    }
+                    .pointingHandCursor()
+                    if !controller.hotkeyBinding.isDefault {
+                        Button("Reset to Default") { selectPracticeHotkey(.default) }
+                            .pointingHandCursor()
+                    }
+                }
+                .padding(12)
+                .frame(minWidth: 225)
+            }
+    }
+
+    private func startRecordingPracticeShortcut() {
+        guard shortcutMonitor == nil else { return }
+        shortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { event in
+            guard event.cgEvent?.getIntegerValueField(.eventSourceUserData) != UnicodeTyper.syntheticEventTag else {
+                return event
+            }
+            guard !event.isARepeat else { return nil }
+            let modifiers = HotkeyModifiers.fromRawModifierFlags(UInt64(event.modifierFlags.rawValue))
+            if event.keyCode != 53 || !modifiers.isEmpty {
+                controller.setHotkey(.custom(keyCode: event.keyCode, modifiers: modifiers))
+            }
+            finishRecordingPracticeShortcut()
+            return nil
+        }
+        guard shortcutMonitor != nil else { return }
+        cancelPractice()
+        controller.setRecordingHotkey(true)
+    }
+
+    private func stopRecordingPracticeShortcut() {
+        guard let shortcutMonitor else { return }
+        NSEvent.removeMonitor(shortcutMonitor)
+        self.shortcutMonitor = nil
+        controller.setRecordingHotkey(false)
+    }
+
+    private func finishRecordingPracticeShortcut() {
+        guard shortcutMonitor != nil else { return }
+        stopRecordingPracticeShortcut()
+        if NSApp.isActive, controlActiveState == .key, practiceState.error == nil {
+            armPractice()
+        }
+    }
+
+    private func selectPracticeHotkey(_ binding: HotkeyBinding) {
+        controller.setHotkey(binding)
+        showHotkeyPopover = false
     }
 
     private var practiceChecklist: some View {
@@ -531,7 +636,10 @@ struct OnboardingFlowView: View {
     }
 
     private func enter(_ step: OnboardingStep) {
-        if step.rawValue > furthestStep.rawValue { furthestStep = step }
+        if OnboardingStepProgressPolicy.shouldLockSteps(hasCompletedOnboarding: hasCompletedOnboarding),
+           step.rawValue > furthestStep.rawValue {
+            furthestStep = step
+        }
         if step == .practice { armPractice() }
     }
 
@@ -563,7 +671,7 @@ struct OnboardingFlowView: View {
     }
 
     private func armPractice() {
-        guard activePracticeSessionID == nil, controller.setupStep == .practice else { return }
+        guard activePracticeSessionID == nil, controller.setupStep == .practice, shortcutMonitor == nil else { return }
         practiceState.error = nil
         let sessionID = UUID()
         activePracticeSessionID = sessionID
