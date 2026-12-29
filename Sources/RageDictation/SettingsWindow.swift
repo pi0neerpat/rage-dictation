@@ -1,13 +1,38 @@
 import AppKit
-import ApplicationServices
 import DictationCore
 import SwiftUI
 
-enum SettingsTab: Hashable {
-    case general
+enum SettingsTab: String, CaseIterable, Hashable {
     case setup
     case models
     case about
+
+    // Temporary alias for Sources/RageDictation/main.swift:474 until integration switches it to .setup.
+    static let general: SettingsTab = .setup
+
+    var title: String {
+        switch self {
+        case .setup: return "Setup"
+        case .models: return "Models"
+        case .about: return "About"
+        }
+    }
+
+    var symbolName: String {
+        switch self {
+        case .setup: return "slider.horizontal.3"
+        case .models: return "arrow.down.circle"
+        case .about: return "info.circle"
+        }
+    }
+
+    var toolbarIdentifier: NSToolbarItem.Identifier {
+        NSToolbarItem.Identifier("settings.\(rawValue)")
+    }
+}
+
+extension SpeechEngine {
+    var usesLocalModels: Bool { self == .whisperCpp || self == .parakeet }
 }
 
 struct LicenseFeedback: Equatable {
@@ -21,12 +46,14 @@ private enum Layout {
 }
 
 @MainActor
-final class SettingsWindowController: NSWindowController, NSWindowDelegate, ObservableObject {
+final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSToolbarDelegate, ObservableObject {
     @Published var activeModelName = ModelCatalog.defaultModelName
     @Published var downloadingModelName: String?
     @Published var downloadProgress = 0.0
     @Published var downloadError: String?
-    @Published var selectedTab: SettingsTab = .general
+    @Published var selectedTab: SettingsTab = .setup {
+        didSet { syncToolbarSelection() }
+    }
     @Published var hotkeyBinding: HotkeyBinding = .default
     @Published var speechEngine: SpeechEngine = .default
     @Published var textInsertionMode: TextInsertionMode = .default
@@ -115,16 +142,79 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
             backing: .buffered,
             defer: false
         )
-        window.title = "Rage Dictation"
+        window.titleVisibility = .visible
         window.isReleasedWhenClosed = false
         window.collectionBehavior.insert(.moveToActiveSpace)
         super.init(window: window)
         window.delegate = self
+
+        let toolbar = NSToolbar(identifier: "Settings")
+        toolbar.displayMode = .iconAndLabel
+        toolbar.allowsUserCustomization = false
+        toolbar.autosavesConfiguration = false
+        toolbar.showsBaselineSeparator = true
+        toolbar.delegate = self
+        window.toolbar = toolbar
+        window.toolbarStyle = .preference
+        window.titlebarSeparatorStyle = .line
+        syncToolbarSelection()
+
         window.host(SettingsContentView(controller: self), minimumContentSize: SetupLayout.settingsMinSize)
         window.center()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    private func syncToolbarSelection() {
+        window?.title = selectedTab.title
+        window?.toolbar?.selectedItemIdentifier = selectedTab.toolbarIdentifier
+    }
+
+    func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        SettingsTab.allCases.map(\.toolbarIdentifier)
+    }
+
+    func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        SettingsTab.allCases.map(\.toolbarIdentifier)
+    }
+
+    func toolbarSelectableItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+        SettingsTab.allCases.map(\.toolbarIdentifier)
+    }
+
+    func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier itemIdentifier: NSToolbarItem.Identifier,
+                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        guard let tab = SettingsTab.allCases.first(where: { $0.toolbarIdentifier == itemIdentifier }) else {
+            return nil
+        }
+
+        let item = NSToolbarItem(itemIdentifier: itemIdentifier)
+        item.label = tab.title
+        item.paletteLabel = tab.title
+        item.toolTip = tab.title
+        item.image = NSImage(systemSymbolName: tab.symbolName, accessibilityDescription: tab.title)
+        item.target = self
+        item.action = #selector(selectToolbarTab(_:))
+        return item
+    }
+
+    @objc private func selectToolbarTab(_ item: NSToolbarItem) {
+        guard let tab = SettingsTab.allCases.first(where: { $0.toolbarIdentifier == item.itemIdentifier }) else {
+            return
+        }
+        if tab == .setup {
+            setupStep = .intro
+        }
+        selectedTab = tab
+    }
+
+    func openSetup(step: OnboardingStep) {
+        setupStep = step
+        selectedTab = .setup
+        if let window, !window.isKeyWindow {
+            activateAndPresent(window)
+        }
+    }
 
     private func activateAndPresent(_ targetWindow: NSWindow) {
         targetWindow.collectionBehavior.insert(.moveToActiveSpace)
@@ -396,30 +486,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
     }
 }
 
-private struct KeycapBadge: View {
-    let label: String
-
-    init(_ label: String) {
-        self.label = label
-    }
-
-    var body: some View {
-        Text(label)
-            .font(.system(size: 11.5, weight: .medium))
-            .foregroundColor(.primary)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(
-                RoundedRectangle(cornerRadius: 5)
-                    .fill(Color(nsColor: .controlBackgroundColor))
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: 5)
-                    .stroke(Color(nsColor: .separatorColor), lineWidth: 1)
-            )
-    }
-}
-
 private struct InsetGroupContainer<Content: View>: View {
     let content: Content
 
@@ -448,48 +514,28 @@ private struct SettingsContentView: View {
     @State private var modelToDelete: WhisperModel?
     @State private var savedConfirmation = false
     @State private var licenseKey = ""
-    @State private var accessibilityTrusted = false
-
-    private var tabSelection: Binding<SettingsTab> {
-        Binding(
-            get: { controller.selectedTab },
-            set: { newTab in
-                if newTab == .setup && controller.selectedTab != .setup {
-                    controller.setupStep = .intro
-                }
-                controller.selectedTab = newTab
-            }
-        )
-    }
 
     var body: some View {
-        TabView(selection: tabSelection) {
-            generalTab
-                .tabItem { Text("General") }
-                .tag(SettingsTab.general)
-
-            OnboardingFlowView(
-                controller: controller,
-                isStandalone: false,
-                showSavedBadge: savedConfirmation,
-                onDone: {
-                    controller.defaults.set(true, forKey: "hasCompletedOnboarding")
-                    savedConfirmation = true
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
-                        savedConfirmation = false
+        Group {
+            switch controller.selectedTab {
+            case .setup:
+                OnboardingFlowView(
+                    controller: controller,
+                    isStandalone: false,
+                    showSavedBadge: savedConfirmation,
+                    onDone: {
+                        controller.defaults.set(true, forKey: "hasCompletedOnboarding")
+                        savedConfirmation = true
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                            savedConfirmation = false
+                        }
                     }
-                }
-            )
-            .tabItem { Text("Setup") }
-            .tag(SettingsTab.setup)
-
-            modelsTab
-                .tabItem { Text("Models") }
-                .tag(SettingsTab.models)
-
-            aboutTab
-                .tabItem { Text("About") }
-                .tag(SettingsTab.about)
+                )
+            case .models:
+                modelsTab
+            case .about:
+                aboutTab
+            }
         }
         .frame(minWidth: SetupLayout.settingsMinSize.width, maxWidth: .infinity,
                minHeight: SetupLayout.settingsMinSize.height, maxHeight: .infinity)
@@ -510,204 +556,84 @@ private struct SettingsContentView: View {
         }
     }
 
-    private var generalTab: some View {
-        let status = controller.engineStatus
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 14) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("General")
-                        .font(.system(size: 18, weight: .semibold))
-                    Text("Choose how to start and transcribe dictation.")
-                        .font(.system(size: 12.5))
-                        .foregroundStyle(.secondary)
-                }
-
-                InsetGroupContainer {
-                    VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Text("Dictation Hotkey").font(.headline)
-                            Spacer()
-                            KeycapBadge(controller.hotkeyBinding.displayName)
-                            if !controller.hotkeyBinding.isDefault {
-                                Button("Reset") { controller.setHotkey(.default) }
-                                    .disabled(controller.isRecordingShortcut)
-                            }
-                        }
-                        Picker("Preset Key", selection: Binding(
-                            get: { controller.hotkeyBinding },
-                            set: { controller.setHotkey($0) }
-                        )) {
-                            ForEach(HotkeyPreset.allCases, id: \.self) { preset in
-                                Text(preset.displayName).tag(HotkeyBinding.preset(preset))
-                            }
-                            if !controller.hotkeyBinding.isModifierOnly {
-                                Text("Custom").tag(controller.hotkeyBinding)
-                            }
-                        }
-                        .disabled(controller.isRecordingShortcut)
-                        Button(controller.isRecordingShortcut ? "Press a key… (Esc to cancel)" : "Record Shortcut…") {
-                            if controller.isRecordingShortcut {
-                                controller.stopRecordingShortcut()
-                            } else {
-                                controller.startRecordingShortcut()
-                            }
-                        }
-                        Text("Hold to talk, or double-tap for hands-free dictation.")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                    .padding(14)
-                }
-
-                InsetGroupContainer {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Speech Engine").font(.headline)
-                        Picker("Engine", selection: Binding(
-                            get: { controller.speechEngine },
-                            set: { controller.selectEngine($0) }
-                        )) {
-                            ForEach(SpeechEngine.allCases, id: \.self) { engine in
-                                Text(engine.displayName).tag(engine)
-                            }
-                        }
-                        .disabled(controller.isPreparingEngine)
-                        HStack(spacing: 6) {
-                            Circle()
-                                .fill(status.isReady ? Color.green : status.isAvailable ? Color.orange : Color.secondary)
-                                .frame(width: 7, height: 7)
-                            Text(status.summary)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                            Spacer()
-                            if controller.isPreparingEngine {
-                                ProgressView().controlSize(.small)
-                            } else if controller.speechEngine == .whisperCpp {
-                                Button("Manage Models") { controller.selectedTab = .models }
-                            } else if status.isAvailable && (!status.isReady || controller.speechEngine == .speechAnalyzer) {
-                                Button("Download / Prepare", action: controller.prepareSelectedEngine)
-                            }
-                        }
-                        if let error = controller.enginePrepareError {
-                            Text(error)
-                                .font(.caption)
-                                .foregroundStyle(.red)
-                        }
-                    }
-                    .padding(14)
-                }
-
-                InsetGroupContainer {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("Text Insertion").font(.headline)
-                        Picker("Method", selection: Binding(
-                            get: { controller.textInsertionMode },
-                            set: { controller.selectTextInsertionMode($0) }
-                        )) {
-                            ForEach(TextInsertionMode.allCases, id: \.self) { mode in
-                                Text(mode.displayName).tag(mode)
-                            }
-                        }
-                        if controller.textInsertionMode == .inputMethod {
-                            let imStatus = controller.inputMethodStatus
-                            HStack(spacing: 6) {
-                                Circle()
-                                    .fill(imStatus.hasActiveClient ? Color.green : imStatus.isInstalled ? Color.orange : Color.secondary)
-                                    .frame(width: 7, height: 7)
-                                Text(imStatus.summary)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                Spacer()
-                                Button("Refresh", action: controller.refreshInputMethodStatus)
-                                    .controlSize(.small)
-                            }
-                            HStack(spacing: 8) {
-                                Button(imStatus.isInstalled ? "Reinstall & Register" : "Install & Register") {
-                                    controller.installInputMethod()
-                                }
-                                .controlSize(.small)
-                                if imStatus.isEnabled && !imStatus.isSelected {
-                                    Button("Select Input Source") { controller.selectInputMethodSource() }
-                                        .controlSize(.small)
-                                }
-                                Button("Open Keyboard Settings", action: controller.openKeyboardInputSourcesSettings)
-                                    .controlSize(.small)
-                            }
-                            if let imError = controller.inputMethodError {
-                                Text(imError)
-                                    .font(.caption)
-                                    .foregroundStyle(.red)
-                            }
-                            Text("Typing and Right ⌘ (while in a text field) work with zero Accessibility once \"Rage Dictation\" is added in System Settings → Keyboard → Input Sources → Edit → + → English. macOS caches Input Methods per login session, so log out and back in once after first install if it doesn't appear yet.")
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                        } else {
-                            VStack(alignment: .leading, spacing: 10) {
-                                Text("Types directly into any app via CGEvent (requires Accessibility permission).")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                if !accessibilityTrusted {
-                                    HStack(spacing: 8) {
-                                        Text("Accessibility access required")
-                                            .font(.caption)
-                                            .foregroundStyle(.secondary)
-                                        Button("Request Accessibility Access") {
-                                            AccessibilityPermission.request()
-                                            refreshAccessibilityTrust()
-                                        }
-                                        .controlSize(.small)
-                                    }
-                                }
-                            }
-                            .onAppear(perform: refreshAccessibilityTrust)
-                            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                                refreshAccessibilityTrust()
-                            }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(14)
-                }
-            }
-            .padding(.horizontal, 22)
-            .padding(.vertical, 16)
-        }
-        .onDisappear { controller.stopRecordingShortcut() }
-    }
-
-    private func refreshAccessibilityTrust() {
-        accessibilityTrusted = AXIsProcessTrusted()
-        controller.onPermissionsUpdated()
-    }
-
     private var modelsTab: some View {
+        let usesLocalModels = controller.speechEngine.usesLocalModels
+        return ZStack {
+            modelsContent
+                .disabled(!usesLocalModels)
+                .opacity(usesLocalModels ? 1 : 0.32)
+                .allowsHitTesting(usesLocalModels)
+                .accessibilityHidden(!usesLocalModels)
+
+            if !usesLocalModels {
+                localModelsInfoCard
+            }
+        }
+    }
+
+    private var localModelsInfoCard: some View {
+        VStack(spacing: 12) {
+            Image(systemName: "apple.logo")
+                .font(.system(size: 24, weight: .medium))
+                .frame(width: 48, height: 48)
+                .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12))
+                .accessibilityHidden(true)
+
+            Text("Local Models Not Needed")
+                .font(.title3.weight(.semibold))
+
+            Text("You’re using Apple SpeechAnalyzer, the built-in speech engine. Switch to whisper.cpp or Parakeet in Setup to download and manage local models.")
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.center)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Button("Open Setup") { controller.openSetup(step: .audio) }
+                .buttonStyle(.borderedProminent)
+                .padding(.top, 4)
+        }
+        .padding(28)
+        .frame(maxWidth: 420)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 16))
+        .overlay {
+            RoundedRectangle(cornerRadius: 16)
+                .strokeBorder(Color(nsColor: .separatorColor).opacity(Layout.borderOpacity))
+                .allowsHitTesting(false)
+        }
+        .shadow(color: .black.opacity(0.16), radius: 18, y: 7)
+    }
+
+    private var modelsContent: some View {
         let models = ModelCatalog.availableLocalModels(modelsDir: controller.modelsDir)
         let displayPath = (controller.modelsDir.path as NSString).abbreviatingWithTildeInPath
 
         return VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Whisper Models")
-                    .font(.system(size: 18, weight: .semibold))
-                Text("Transcription runs locally on your Mac. Download or switch models anytime.")
-                    .font(.system(size: 12.5))
-                    .foregroundColor(.secondary)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 22)
-            .padding(.top, 16)
-            .padding(.bottom, 12)
-
             ScrollView {
-                InsetGroupContainer {
-                    LazyVStack(spacing: 0) {
-                        ForEach(models, id: \.name) { model in
-                            modelRow(model)
-                            if model.name != models.last?.name {
-                                Divider().padding(.leading, 14)
+                VStack(alignment: .leading, spacing: 12) {
+                    if controller.speechEngine == .parakeet {
+                        parakeetCard
+                    }
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("Whisper Models")
+                            .font(.system(size: 18, weight: .semibold))
+                        Text("Transcription runs locally on your Mac. Download or switch models anytime.")
+                            .font(.system(size: 12.5))
+                            .foregroundColor(.secondary)
+                    }
+
+                    InsetGroupContainer {
+                        LazyVStack(spacing: 0) {
+                            ForEach(models, id: \.name) { model in
+                                modelRow(model)
+                                if model.name != models.last?.name {
+                                    Divider().padding(.leading, 14)
+                                }
                             }
                         }
                     }
                 }
                 .padding(.horizontal, 22)
+                .padding(.top, 16)
                 .padding(.bottom, 12)
             }
 
@@ -752,6 +678,47 @@ private struct SettingsContentView: View {
             .padding(.vertical, 12)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var parakeetCard: some View {
+        let status = controller.engineStatus
+        let statusColor: Color = status.isReady ? .green : (status.isAvailable ? .orange : .secondary)
+
+        return InsetGroupContainer {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Parakeet (CoreML)").font(.headline)
+                        HStack(spacing: 6) {
+                            Circle()
+                                .fill(statusColor)
+                                .frame(width: 7, height: 7)
+                                .accessibilityHidden(true)
+                            Text(status.summary)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+
+                    Spacer(minLength: 10)
+                    if controller.isPreparingEngine {
+                        ProgressView()
+                            .controlSize(.small)
+                            .accessibilityLabel("Preparing Parakeet")
+                    } else if status.isAvailable && !status.isReady {
+                        Button("Download / Prepare", action: controller.prepareSelectedEngine)
+                            .controlSize(.small)
+                    }
+                }
+
+                if let error = controller.enginePrepareError {
+                    Text(error)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                }
+            }
+            .padding(14)
+        }
     }
 
     private func modelRow(_ model: WhisperModel) -> some View {
