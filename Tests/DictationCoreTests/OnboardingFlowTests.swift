@@ -15,6 +15,20 @@ final class OnboardingFlowTests: XCTestCase {
         }
     }
 
+    func testAccessibilityGuideNamesTheCorrectPaneAndBundle() {
+        let legacy = version(27, 2, 9)
+        let modern = version(27, 3, 0)
+        #if RAGE_COMMERCIAL_BUILD
+        let bundle = "Rage Dictation.app"
+        #else
+        let bundle = "RageDictation.app"
+        #endif
+        XCTAssertTrue(OnboardingAccessibilityGuide.summary(version: legacy).contains("Privacy & Security → Accessibility"))
+        XCTAssertTrue(OnboardingAccessibilityGuide.cards(version: legacy)[1].action.contains(bundle))
+        XCTAssertTrue(OnboardingAccessibilityGuide.summary(version: modern).contains("Privacy & Security → System & App Protection Override"))
+        XCTAssertTrue(OnboardingAccessibilityGuide.cards(version: modern)[1].action.contains("Override System Protections"))
+    }
+
     func testAccessibilityCardsMatchScreenshotAssets() throws {
         let repository = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()

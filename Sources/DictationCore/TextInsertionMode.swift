@@ -1,3 +1,4 @@
+// release.sh compiles this file alone to assemble the input method bundle.
 import Carbon
 import CoreGraphics
 import Darwin
@@ -38,10 +39,10 @@ public enum InputMethodCommand: Codable, Equatable, Sendable {
 
 public struct TakeTextOutput {
     public private(set) var transcript = ""
-    private let mode: TextInsertionMode?
+    public let mode: TextInsertionMode?
     private let handsFree: Bool
     private var didFinish = false
-    private var defersInsertion: Bool { mode == .inputMethod && !handsFree }
+    public var defersInsertion: Bool { mode == .inputMethod && !handsFree && !didFinish }
 
     public init(mode: TextInsertionMode?, handsFree: Bool) {
         self.mode = mode
@@ -49,21 +50,23 @@ public struct TakeTextOutput {
     }
 
     public func volatileCommand(_ text: String) -> InputMethodCommand? {
-        guard mode == .inputMethod, handsFree else { return nil }
+        guard !didFinish, mode == .inputMethod, handsFree else { return nil }
         return text.isEmpty ? .clear : .marked(text: text)
     }
 
     public mutating func append(_ piece: String) -> String? {
+        guard !didFinish else { return nil }
         transcript += piece
         return defersInsertion ? nil : piece
     }
 
     public mutating func finish(finalText: String = "") -> String? {
-        guard defersInsertion, !didFinish else { return nil }
+        guard !didFinish else { return nil }
+        let shouldInsert = defersInsertion
         didFinish = true
         let text = finalText.isEmpty ? transcript : finalText
         transcript = ""
-        return text.isEmpty ? nil : text
+        return shouldInsert && !text.isEmpty ? text : nil
     }
 }
 
@@ -90,12 +93,18 @@ public enum InputMethodIPC {
         socketPath: String = defaultSocketPath,
         timeoutMs: Int = 50
     ) -> InputMethodResponse? {
-        guard let payload = try? JSONEncoder().encode(command) else { return nil }
+        let unavailable: InputMethodResponse?
+        if case .commit = command {
+            unavailable = InputMethodResponse(ok: false, activeClient: false, error: "Could not send text to the Keyboard Input Method")
+        } else {
+            unavailable = nil
+        }
+        guard let payload = try? JSONEncoder().encode(command) else { return unavailable }
         var line = payload
         line.append(0x0A)
 
         let fd = Darwin.socket(AF_UNIX, SOCK_STREAM, 0)
-        guard fd >= 0 else { return nil }
+        guard fd >= 0 else { return unavailable }
         defer { Darwin.close(fd) }
 
         var noSigPipe: Int32 = 1
@@ -107,13 +116,13 @@ public enum InputMethodIPC {
         _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
 
-        guard var addr = makeSockAddr(path: socketPath) else { return nil }
+        guard var addr = makeSockAddr(path: socketPath) else { return unavailable }
         let connected = withUnsafePointer(to: &addr) {
             $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                 Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
-        guard connected == 0 else { return nil }
+        guard connected == 0 else { return unavailable }
 
         let wroteAll = line.withUnsafeBytes { raw -> Bool in
             guard let base = raw.baseAddress else { return false }
@@ -125,7 +134,7 @@ public enum InputMethodIPC {
             }
             return true
         }
-        guard wroteAll else { return nil }
+        guard wroteAll else { return unavailable }
 
         var data = Data()
         var buf = [UInt8](repeating: 0, count: 1024)
@@ -333,29 +342,6 @@ public enum InputMethodInstallerError: LocalizedError {
         case .registrationFailed(let status):
             return "Could not register Input Method with macOS (OSStatus \(status))."
         }
-    }
-}
-
-public enum InputMethodHotkeyNotification {
-    public static let name = Notification.Name("com.patrickgallagher.ragedictation.im.hotkeyEvent")
-
-    public static func userInfo(kind: String, keyCode: UInt16, modifierFlags: UInt64) -> [String: Any] {
-        [
-            "kind": kind,
-            "keyCode": Int(keyCode),
-            "modifierFlags": NSNumber(value: modifierFlags),
-        ]
-    }
-
-    public static func parse(_ userInfo: [AnyHashable: Any]?) -> (kind: String, keyCode: UInt16, modifierFlags: UInt64)? {
-        guard let userInfo,
-              let kind = userInfo["kind"] as? String,
-              let rawKeyCode = (userInfo["keyCode"] as? NSNumber)?.intValue,
-              rawKeyCode >= 0 && rawKeyCode <= Int(UInt16.max),
-              let rawFlags = (userInfo["modifierFlags"] as? NSNumber)?.uint64Value else {
-            return nil
-        }
-        return (kind, UInt16(rawKeyCode), rawFlags)
     }
 }
 

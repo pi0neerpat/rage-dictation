@@ -7,6 +7,7 @@ import InputMethodKit
 @objc(RageDictationIMController)
 final class RageDictationIMController: IMKInputController {
     private static weak var activeController: RageDictationIMController?
+    private var forwardedKeys = Set<UInt16>()
 
     override func activateServer(_ sender: Any!) {
         super.activateServer(sender)
@@ -14,47 +15,40 @@ final class RageDictationIMController: IMKInputController {
     }
 
     override func deactivateServer(_ sender: Any!) {
+        forwardedKeys.removeAll()
         if Self.activeController === self {
             Self.activeController = nil
         }
         super.deactivateServer(sender)
     }
 
-    // shortcut: IMK receives flagsChanged/keyDown only while a text client has focus; outside text fields without Accessibility, Input Monitoring or a custom Carbon shortcut is needed.
     override func recognizedEvents(_ sender: Any!) -> Int {
-        Int(NSEvent.EventTypeMask([.flagsChanged, .keyDown]).rawValue)
+        Int(NSEvent.EventTypeMask([.flagsChanged, .keyDown, .keyUp]).rawValue)
     }
 
     override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
         guard let event else { return false }
-        if event.type == .flagsChanged {
-            let info = InputMethodHotkeyNotification.userInfo(
-                kind: "flagsChanged",
-                keyCode: event.keyCode,
-                modifierFlags: UInt64(event.modifierFlags.rawValue)
-            )
-            DistributedNotificationCenter.default().postNotificationName(
-                InputMethodHotkeyNotification.name,
-                object: nil,
-                userInfo: info,
-                deliverImmediately: true
-            )
-        } else if event.type == .keyDown {
+        let kind: String
+        switch event.type {
+        case .flagsChanged:
+            kind = "flagsChanged"
+        case .keyDown:
             let chordModifiers: NSEvent.ModifierFlags = [.command, .option, .control, .function]
-            if !event.modifierFlags.intersection(chordModifiers).isEmpty {
-                let info = InputMethodHotkeyNotification.userInfo(
-                    kind: "keyDown",
-                    keyCode: event.keyCode,
-                    modifierFlags: UInt64(event.modifierFlags.rawValue)
-                )
-                DistributedNotificationCenter.default().postNotificationName(
-                    InputMethodHotkeyNotification.name,
-                    object: nil,
-                    userInfo: info,
-                    deliverImmediately: true
-                )
-            }
+            guard !event.isARepeat, !event.modifierFlags.intersection(chordModifiers).isEmpty else { return false }
+            forwardedKeys.insert(event.keyCode)
+            kind = "keyDown"
+        case .keyUp:
+            guard forwardedKeys.remove(event.keyCode) != nil else { return false }
+            kind = "keyUp"
+        default:
+            return false
         }
+        let info = InputMethodHotkeyNotification.userInfo(
+            kind: kind, keyCode: event.keyCode, modifierFlags: UInt64(event.modifierFlags.rawValue)
+        )
+        DistributedNotificationCenter.default().postNotificationName(
+            InputMethodHotkeyNotification.name, object: nil, userInfo: info, deliverImmediately: true
+        )
         return false
     }
 

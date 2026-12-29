@@ -198,6 +198,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var takeHasVoice = false
     private var segmenter: Segmenter?
     private var speechStreamSession: SpeechAnalyzerStreamingSession?
+    private var speechStreamStart: Task<Void, Never>?
+    private var segmentError: String?
     private var panel: NSPanel?
     private var releasedAt: Date?
     private var isRecording = false
@@ -471,8 +473,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @MainActor @objc private func openSettings() {
-        let tab: SettingsTab = defaults.bool(forKey: "hasCompletedOnboarding") ? .general : .setup
-        showSettings(tab)
+        showSettings(.setup)
     }
 
     @MainActor @objc private func openLicenseSettings() {
@@ -692,18 +693,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func handleIMHotkeyNotification(_ notification: Notification) {
-        guard onboardingGate.sessionID == nil, eventTap == nil, !isRecordingHotkey, !NSApp.isActive, !CGPreflightListenEventAccess(),
-              let parsed = InputMethodHotkeyNotification.parse(notification.userInfo) else {
+        guard onboardingGate.sessionID == nil, eventTap == nil, !isRecordingHotkey, acceptsCaptureHotkeys,
+              !NSApp.isActive, !CGPreflightListenEventAccess() else {
             return
         }
-        let match = hotkeyBinding.matchEvent(
-            isFlagsChanged: parsed.kind == "flagsChanged",
-            isKeyDown: parsed.kind == "keyDown",
-            isKeyUp: false,
-            isAutoRepeat: false,
-            keyCode: parsed.keyCode,
-            rawModifierFlags: parsed.modifierFlags
-        )
+        let match = InputMethodHotkeyNotification.match(notification.userInfo, binding: hotkeyBinding)
         let now = ProcessInfo.processInfo.systemUptime
         let decision: HotkeyDecision
         switch match {
@@ -900,7 +894,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private var acceptsCaptureHotkeys: Bool {
-        guard onboardingGate.sessionID != nil else { return true }
+        guard onboardingGate.sessionID != nil else { return isRecording || !takeOutput.defersInsertion }
         return onboardingGate.mode == .practice && (onboardingGate.activeTakeID == nil || (isRecording && routesToOnboarding(activeTakeID)))
     }
 
@@ -923,7 +917,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let hadNormalCapture = isRecording || speechStreamSession != nil || panel?.isVisible == true
                 discardTake()
                 if hadNormalCapture {
-                    clearVolatileText()
                     panel?.orderOut(nil)
                     refreshMenu()
                 }
@@ -978,6 +971,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func beginRecording(handsFree: Bool = false) {
         guard !isRecording else { return }
+        if onboardingGate.sessionID == nil && takeOutput.defersInsertion {
+            resetHotkeyState()
+            return
+        }
         guard licenseManager.canDictate else {
             if onboardingGate.sessionID != nil {
                 endOnboardingCapture(.failed("Your trial has expired. Activate a license to use dictation."), keepPracticeArmed: false)
@@ -991,9 +988,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if onboardingGate.sessionID != nil && !onboardingGate.beginTake(takeID: takeID) { return }
         activeTakeID = takeID
         if let previous = speechStreamSession {
+            clearVolatileText()
             speechStreamSession = nil
             Task { await previous.cancel() }
         }
+        segmentError = nil
         isRecording = true
         isHandsFree = handsFree
         let localMode = onboardingGate.sessionID != nil || (vmBridgeEnabled && isFrontmostTartVM()) ? nil : textInsertionMode
@@ -1066,8 +1065,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 speechStreamSession = session
                 liveSession = session
                 let sampleRate = Double(captureSampleRate)
-                Task { @MainActor [weak self] in
-                    guard let self, self.activeTakeID == takeID else { return }
+                speechStreamStart = Task { @MainActor [weak self] in
+                    guard self?.activeTakeID == takeID else { return }
                     do {
                         try await session.start(
                             sampleRate: sampleRate,
@@ -1088,7 +1087,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                             }
                         )
                     } catch {
-                        self.failTake("Transcription failed", detail: error.localizedDescription, takeID: takeID)
+                        self?.failTake("Transcription failed", detail: error.localizedDescription, takeID: takeID)
                     }
                 }
             } else {
@@ -1196,13 +1195,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         discardTake()
-        clearVolatileText()
         panel?.orderOut(nil)
         refreshMenu()
     }
 
     private func discardTake() {
         activeTakeID &+= 1
+        clearVolatileText()
+        _ = takeOutput.finish()
+        speechStreamStart = nil
         isRecording = false
         isHandsFree = false
         captureLock.lock()
@@ -1257,6 +1258,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         captureLock.lock()
         let liveSession = speechStreamSession
+        let pendingStart = speechStreamStart
+        speechStreamStart = nil
         let totalFrames = sampleBaseFrame + samples.count
         let shortOrSilent = isOnboardingTake && (!takeHasVoice || Double(totalFrames) / Double(captureSampleRate) < hotkeyState.maxTapDuration)
         if !shortOrSilent {
@@ -1277,9 +1280,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if !isOnboardingTake { refreshMenu() }
         guard totalFrames > 0 else {
-            speechStreamSession = nil
-            if let liveSession { Task { await liveSession.cancel() } }
-            clearVolatileText()
+            discardTake()
             panel?.orderOut(nil)
             return
         }
@@ -1291,6 +1292,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if let liveSession {
             Task { @MainActor [weak self] in
+                await pendingStart?.value
                 guard self?.hasCaptureWork(takeID) == true else { return }
                 do {
                     let wholeTake = try await liveSession.finish()
@@ -1304,13 +1306,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 } catch {
                     DispatchQueue.main.async { [weak self] in
                         guard let self, self.activeTakeID == takeID else { return }
-                        if !isOnboardingTake {
-                            self.clearVolatileText()
-                            if let insertion = self.takeOutput.finish() {
-                                self.insertFinalText(insertion)
-                                self.copyTake(insertion)
-                            }
-                        }
                         self.failTake("Transcription failed", detail: error.localizedDescription, takeID: takeID)
                     }
                 }
@@ -1319,6 +1314,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             streamQueue.async { [weak self] in
                 DispatchQueue.main.async { [weak self] in
                     guard let self, self.activeTakeID == takeID else { return }
+                    if let error = self.segmentError {
+                        self.failTake("Transcription failed", detail: error, takeID: takeID)
+                        return
+                    }
                     self.completeTake(self.takeOutput.transcript, takeID: takeID)
                 }
             }
@@ -1376,6 +1375,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if routesToOnboarding(takeID) {
             endOnboardingCapture(.failed("\(title): \(detail)"), keepPracticeArmed: false)
         } else {
+            if !isRecording, takeOutput.defersInsertion, let insertion = takeOutput.finish() {
+                insertFinalText(insertion)
+                copyTake(insertion)
+            }
+            resetHotkeyState()
+            discardTake()
             showError(title, detail: detail)
         }
     }
@@ -1418,7 +1423,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             } catch {
                 DispatchQueue.main.async {
-                    self.failTake("Transcription failed", detail: error.localizedDescription, takeID: takeID)
+                    guard self.activeTakeID == takeID else { return }
+                    self.segmentError = error.localizedDescription
                 }
             }
         }
@@ -1441,12 +1447,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
-        if textInsertionMode == .inputMethod {
+        if takeOutput.mode == .inputMethod {
             let response = InputMethodIPC.send(.commit(text: text))
             if let response, response.ok && response.activeClient {
                 return
             }
-            if AXIsProcessTrusted() {
+            if response != nil && AXIsProcessTrusted() {
                 logMessage("IMK insert unavailable; falling back to Accessibility CGEvent typing")
                 UnicodeTyper.type(text)
             } else {
@@ -1462,7 +1468,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func updateVolatileText(_ text: String) {
         guard let command = takeOutput.volatileCommand(text),
-              textInsertionMode == .inputMethod, !(vmBridgeEnabled && isFrontmostTartVM()) else { return }
+              !(vmBridgeEnabled && isFrontmostTartVM()) else { return }
         _ = InputMethodIPC.send(command)
     }
 
@@ -1473,8 +1479,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func type(_ text: String) {
         guard !text.isEmpty else { return }
         if !AXIsProcessTrusted() {
-            logMessage("local type skipped: Accessibility permission not granted (AXIsProcessTrusted=false)")
+            let detail = "Accessibility permission is required to type into other apps."
+            lastErrorMessage = detail
+            logMessage(detail)
             refreshMenu()
+            return
         }
         UnicodeTyper.type(text)
     }

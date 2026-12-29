@@ -13,6 +13,11 @@ struct AccessibilityGuideCard: Equatable {
 
 enum OnboardingAccessibilityGuide {
     static let overrideMinimumVersion = OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 0)
+    #if RAGE_COMMERCIAL_BUILD
+    private static let bundleName = "Rage Dictation.app"
+    #else
+    private static let bundleName = "RageDictation.app"
+    #endif
 
     static func usesSystemProtectionOverride(version: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion) -> Bool {
         let minimum = overrideMinimumVersion
@@ -26,9 +31,9 @@ enum OnboardingAccessibilityGuide {
 
     static func summary(version: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion) -> String {
         if usesSystemProtectionOverride(version: version) {
-            return "In Privacy & Security → Accessibility, click + and select Override System Protections in the dialog that offers Choose Apps."
+            return "In Privacy & Security → System & App Protection Override, add \(bundleName). This grants control of your Mac and all apps. The button may say Bypass System Protections."
         }
-        return "In Privacy & Security → Accessibility, add RageDictation.app so Rage Dictation can type into your apps."
+        return "In Privacy & Security → Accessibility, add \(bundleName) so Rage Dictation can type into your apps."
     }
 
     static func cards(version: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion) -> [AccessibilityGuideCard] {
@@ -53,7 +58,7 @@ enum OnboardingAccessibilityGuide {
                 circularHighlight: true
             ),
             AccessibilityGuideCard(
-                number: 2, action: "Select **RageDictation.app** → **Open**", imageName: "accessibility-legacy-open",
+                number: 2, action: "Select **\(bundleName)** → **Open**", imageName: "accessibility-legacy-open",
                 aspectRatio: 476 / 426, highlightRect: CGRect(x: 0.818, y: 0.914, width: 0.156, height: 0.074),
                 circularHighlight: false
             )

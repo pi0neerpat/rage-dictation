@@ -7,9 +7,6 @@ enum SettingsTab: String, CaseIterable, Hashable {
     case models
     case about
 
-    // Temporary alias for Sources/RageDictation/main.swift:474 until integration switches it to .setup.
-    static let general: SettingsTab = .setup
-
     var title: String {
         switch self {
         case .setup: return "Setup"
@@ -221,7 +218,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
         NSApp.setActivationPolicy(.regular)
         targetWindow.orderFrontRegardless()
         let bringToFront: @MainActor @Sendable () -> Void = { [weak targetWindow] in
-            guard let targetWindow else { return }
+            guard let targetWindow, targetWindow.isVisible else { return }
             NSRunningApplication.current.activate(options: [.activateAllWindows, .activateIgnoringOtherApps])
             NSApp.activate(ignoringOtherApps: true)
             targetWindow.orderFrontRegardless()
@@ -444,7 +441,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
     func startRecordingShortcut() {
         guard shortcutMonitor == nil else { return }
         shortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { [weak self] event in
-            guard let self, event.window === self.window,
+            guard let self, let window = event.window, window === NSApp.keyWindow,
                   event.cgEvent?.getIntegerValueField(.eventSourceUserData) != UnicodeTyper.syntheticEventTag else {
                 return event
             }
@@ -462,8 +459,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
     }
 
     func stopRecordingShortcut() {
-        if let shortcutMonitor { NSEvent.removeMonitor(shortcutMonitor) }
-        shortcutMonitor = nil
+        guard let shortcutMonitor else { return }
+        NSEvent.removeMonitor(shortcutMonitor)
+        self.shortcutMonitor = nil
         isRecordingShortcut = false
         setRecordingHotkey(false)
     }

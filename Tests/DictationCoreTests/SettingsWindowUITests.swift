@@ -6,7 +6,6 @@ import XCTest
 final class SettingsWindowUITests: XCTestCase {
     func testTabMetadata() {
         XCTAssertEqual(SettingsTab.allCases, [.setup, .models, .about])
-        XCTAssertEqual(SettingsTab.general, .setup)
         XCTAssertEqual(SettingsTab.allCases.map(\.title), ["Setup", "Models", "About"])
         let identifiers = SettingsTab.allCases.map(\.toolbarIdentifier)
         XCTAssertEqual(identifiers.map(\.rawValue), ["settings.setup", "settings.models", "settings.about"])
@@ -64,10 +63,19 @@ final class SettingsWindowUITests: XCTestCase {
     @MainActor
     func testSetupNavigationPreservesDeepLinkAndResetsNormalEntry() async throws {
         try withSettingsController { controller, window in
-            controller.selectedTab = .models
-            controller.openSetup(step: .audio)
-            XCTAssertEqual(controller.selectedTab, .setup)
-            XCTAssertEqual(controller.setupStep, .audio)
+            controller.defaults.set(true, forKey: "hasCompletedOnboarding")
+            controller.speechEngine = .speechAnalyzer
+            for previousStep in [OnboardingStep.keyboard, .practice] {
+                controller.openSetup(step: previousStep)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+                controller.selectedTab = .models
+                RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+                controller.openSetup(step: .audio)
+                RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+                XCTAssertEqual(controller.selectedTab, .setup)
+                XCTAssertEqual(controller.setupStep, .audio)
+                XCTAssertEqual(window.toolbar?.selectedItemIdentifier, SettingsTab.setup.toolbarIdentifier)
+            }
 
             controller.show(tab: .setup)
             XCTAssertEqual(controller.setupStep, .intro)
@@ -81,7 +89,36 @@ final class SettingsWindowUITests: XCTestCase {
     }
 
     @MainActor
-    private func withSettingsController(_ test: (SettingsWindowController, NSWindow) throws -> Void) throws {
+    func testShortcutRecordingStopsWhenLeavingPracticeInEitherWindow() async throws {
+        for standalone in [false, true] {
+            var recordingChanges: [Bool] = []
+            try withSettingsController(setRecordingHotkey: { recordingChanges.append($0) }) { controller, _ in
+                if standalone {
+                    controller.showOnboardingSheet(initialStep: .practice)
+                } else {
+                    controller.openSetup(step: .practice)
+                }
+                RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+                controller.startRecordingShortcut()
+                XCTAssertTrue(controller.isRecordingShortcut)
+                if standalone {
+                    controller.finishOnboarding()
+                } else {
+                    controller.selectedTab = .models
+                }
+                RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+                XCTAssertFalse(controller.isRecordingShortcut)
+                XCTAssertEqual(recordingChanges, [true, false])
+                controller.stopRecordingShortcut()
+            }
+        }
+    }
+
+    @MainActor
+    private func withSettingsController(
+        setRecordingHotkey: @escaping (Bool) -> Void = { _ in },
+        _ test: (SettingsWindowController, NSWindow) throws -> Void
+    ) throws {
         let app = NSApplication.shared
         let activationPolicy = app.activationPolicy()
         defer { app.setActivationPolicy(activationPolicy) }
@@ -106,7 +143,7 @@ final class SettingsWindowUITests: XCTestCase {
             selectEngine: { _ in },
             selectTextInsertionMode: { _ in },
             setHotkey: { _ in },
-            setRecordingHotkey: { _ in },
+            setRecordingHotkey: setRecordingHotkey,
             onActivateLicense: { _ in },
             onDeactivateLicense: {},
             onBuyLicense: {},

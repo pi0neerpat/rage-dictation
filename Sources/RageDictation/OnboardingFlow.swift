@@ -68,7 +68,6 @@ struct OnboardingFlowView: View {
     @State private var pointerDown = false
     @State private var pointerPressSessionID: UUID?
     @State private var showHotkeyPopover = false
-    @State private var shortcutMonitor: Any?
 
     private var hasCompletedOnboarding: Bool {
         controller.defaults.bool(forKey: "hasCompletedOnboarding")
@@ -127,12 +126,19 @@ struct OnboardingFlowView: View {
                 previewEnvelope = nil
             }
             showHotkeyPopover = false
-            stopRecordingPracticeShortcut()
+            controller.stopRecordingShortcut()
             cancelPractice()
             enter(step)
         }
         .onChange(of: showHotkeyPopover) { _, isPresented in
-            if !isPresented { finishRecordingPracticeShortcut() }
+            if !isPresented { controller.stopRecordingShortcut() }
+        }
+        .onChange(of: controller.isRecordingShortcut) { _, recording in
+            if recording {
+                cancelPractice()
+            } else if NSApp.isActive, controlActiveState == .key, practiceState.error == nil {
+                armPractice()
+            }
         }
         .onChange(of: controlActiveState) { _, state in
             if state != .key {
@@ -142,13 +148,13 @@ struct OnboardingFlowView: View {
             }
         }
         .onDisappear {
-            stopRecordingPracticeShortcut()
+            controller.stopRecordingShortcut()
             showHotkeyPopover = false
             cancelCapture()
             previewEnvelope = nil
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
-            stopRecordingPracticeShortcut()
+            controller.stopRecordingShortcut()
             showHotkeyPopover = false
             cancelCapture()
         }
@@ -280,6 +286,7 @@ struct OnboardingFlowView: View {
                 .font(.system(size: 12, weight: .semibold))
                 .padding(.horizontal, 9)
                 .padding(.vertical, 5)
+                .contentShape(Rectangle())
                 .foregroundStyle(selected ? Color.accentColor : Color(nsColor: .secondaryLabelColor))
                 .background(
                     selected ? Color.accentColor.opacity(0.13) : .clear,
@@ -430,11 +437,11 @@ struct OnboardingFlowView: View {
                         .pointingHandCursor()
                     }
                     Divider()
-                    Button(shortcutMonitor == nil ? "Record Shortcut…" : "Press a key… (Esc to cancel)") {
-                        if shortcutMonitor == nil {
-                            startRecordingPracticeShortcut()
+                    Button(controller.isRecordingShortcut ? "Press a key… (Esc to cancel)" : "Record Shortcut…") {
+                        if controller.isRecordingShortcut {
+                            controller.stopRecordingShortcut()
                         } else {
-                            finishRecordingPracticeShortcut()
+                            controller.startRecordingShortcut()
                         }
                     }
                     .pointingHandCursor()
@@ -445,41 +452,8 @@ struct OnboardingFlowView: View {
                 }
                 .padding(12)
                 .frame(minWidth: 225)
+                .fixedSize()
             }
-    }
-
-    private func startRecordingPracticeShortcut() {
-        guard shortcutMonitor == nil else { return }
-        shortcutMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { event in
-            guard event.cgEvent?.getIntegerValueField(.eventSourceUserData) != UnicodeTyper.syntheticEventTag else {
-                return event
-            }
-            guard !event.isARepeat else { return nil }
-            let modifiers = HotkeyModifiers.fromRawModifierFlags(UInt64(event.modifierFlags.rawValue))
-            if event.keyCode != 53 || !modifiers.isEmpty {
-                controller.setHotkey(.custom(keyCode: event.keyCode, modifiers: modifiers))
-            }
-            finishRecordingPracticeShortcut()
-            return nil
-        }
-        guard shortcutMonitor != nil else { return }
-        cancelPractice()
-        controller.setRecordingHotkey(true)
-    }
-
-    private func stopRecordingPracticeShortcut() {
-        guard let shortcutMonitor else { return }
-        NSEvent.removeMonitor(shortcutMonitor)
-        self.shortcutMonitor = nil
-        controller.setRecordingHotkey(false)
-    }
-
-    private func finishRecordingPracticeShortcut() {
-        guard shortcutMonitor != nil else { return }
-        stopRecordingPracticeShortcut()
-        if NSApp.isActive, controlActiveState == .key, practiceState.error == nil {
-            armPractice()
-        }
     }
 
     private func selectPracticeHotkey(_ binding: HotkeyBinding) {
@@ -671,7 +645,7 @@ struct OnboardingFlowView: View {
     }
 
     private func armPractice() {
-        guard activePracticeSessionID == nil, controller.setupStep == .practice, shortcutMonitor == nil else { return }
+        guard activePracticeSessionID == nil, controller.setupStep == .practice, !controller.isRecordingShortcut else { return }
         practiceState.error = nil
         let sessionID = UUID()
         activePracticeSessionID = sessionID

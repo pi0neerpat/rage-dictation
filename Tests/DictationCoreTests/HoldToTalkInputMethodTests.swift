@@ -5,15 +5,21 @@ final class HoldToTalkInputMethodTests: XCTestCase {
     private func command(_ down: Bool, at time: TimeInterval, state: inout HotkeyStateMachine) throws -> HotkeyAction {
         let info = InputMethodHotkeyNotification.userInfo(kind: "flagsChanged", keyCode: 54,
                                                         modifierFlags: down ? 0x00100010 : 0)
-        let event = try XCTUnwrap(InputMethodHotkeyNotification.parse(info))
-        let match = HotkeyBinding.default.matchEvent(isFlagsChanged: event.kind == "flagsChanged",
-                                                    isKeyDown: false, isKeyUp: false, isAutoRepeat: false,
-                                                    keyCode: event.keyCode, rawModifierFlags: event.modifierFlags)
+        let match = InputMethodHotkeyNotification.match(info, binding: .default)
         switch match {
         case .hotkeyDown: return state.hotkeyDownDecision(at: time).action
         case .hotkeyUp: return state.hotkeyUpDecision(at: time).action
         default: XCTFail("Unexpected Command event: \(match)"); return .none
         }
+    }
+
+    func testIMCustomShortcutEndsEvenWhenModifierIsReleasedFirst() {
+        let binding = HotkeyBinding.custom(keyCode: 49, modifiers: .option)
+        let down = InputMethodHotkeyNotification.userInfo(kind: "keyDown", keyCode: 49, modifierFlags: 0x00080000)
+        let up = InputMethodHotkeyNotification.userInfo(kind: "keyUp", keyCode: 49, modifierFlags: 0)
+        XCTAssertEqual(InputMethodHotkeyNotification.match(down, binding: binding), .hotkeyDown)
+        XCTAssertEqual(InputMethodHotkeyNotification.match(up, binding: binding), .hotkeyUp)
+        XCTAssertEqual(InputMethodHotkeyNotification.match(up, binding: .default), .ignore)
     }
 
     func testHoldCommitsEarlyAndLateFinalsTogetherAfterRelease() throws {
@@ -22,6 +28,7 @@ final class HoldToTalkInputMethodTests: XCTestCase {
             return XCTFail("Expected recording to start")
         }
         var output = TakeTextOutput(mode: .inputMethod, handsFree: handsFree)
+        XCTAssertTrue(output.defersInsertion)
         XCTAssertNil(output.volatileCommand("Hel"))
         XCTAssertNil(output.append("Hello"))
         XCTAssertNil(output.append(", world"))
@@ -29,6 +36,7 @@ final class HoldToTalkInputMethodTests: XCTestCase {
         XCTAssertNil(output.append("!"))
         XCTAssertNil(output.volatileCommand(""))
         XCTAssertEqual(output.finish(), "Hello, world!")
+        XCTAssertFalse(output.defersInsertion)
         XCTAssertNil(output.finish())
     }
 
@@ -104,5 +112,37 @@ final class HoldToTalkInputMethodTests: XCTestCase {
         var output = TakeTextOutput(mode: .inputMethod, handsFree: true)
         XCTAssertEqual(output.append("Hello"), "Hello")
         XCTAssertNil(output.finish(finalText: "Hello"))
+    }
+
+    func testFinishedTakesRejectLateResultsAndReleaseTranscript() {
+        for mode in TextInsertionMode.allCases {
+            for handsFree in [true, false] {
+                var output = TakeTextOutput(mode: mode, handsFree: handsFree)
+                _ = output.append("Hello")
+                _ = output.finish()
+                XCTAssertNil(output.append("late"))
+                XCTAssertNil(output.volatileCommand("late"))
+                XCTAssertTrue(output.transcript.isEmpty)
+            }
+        }
+    }
+
+    func testCancelledAnalyzerCannotFinishAsASuccessfulEmptyTake() async throws {
+        guard #available(macOS 26, *) else { return }
+        let session = SpeechAnalyzerStreamingSession()
+        await session.cancel()
+        do {
+            _ = try await session.finish()
+            XCTFail("Cancelled analyzer reported success")
+        } catch is CancellationError {}
+    }
+
+    func testUnsentIMCommitReturnsDefiniteFailureForFallback() {
+        let socket = "/tmp/rd-im-\(UUID().uuidString.prefix(8)).sock"
+        let command = InputMethodCommand.commit(text: "Only once")
+        let unavailable = InputMethodIPC.send(command, socketPath: socket)
+        XCTAssertEqual(unavailable?.ok, false)
+        XCTAssertNotNil(unavailable?.error)
+        XCTAssertNil(InputMethodIPC.send(.ping, socketPath: socket))
     }
 }

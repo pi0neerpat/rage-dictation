@@ -118,7 +118,6 @@ public final class SpeechAnalyzerStreamingSession: @unchecked Sendable {
     private var pendingSamples: [Float] = []
     private var isStopped = false
     private var finalizedTranscript = ""
-    private var startError: Error?
 
     #if canImport(Speech)
     private var sourceFormat: AVAudioFormat?
@@ -154,10 +153,11 @@ public final class SpeechAnalyzerStreamingSession: @unchecked Sendable {
         #if canImport(Speech)
         if #available(macOS 26.0, *) {
             let task = Task<Void, Error> { [weak self] in
-                guard let self else { return }
+                guard let self, !self.withLock({ $0.isStopped }) else { throw CancellationError() }
                 let transcriber = try await SpeechAnalyzerEngine.preparedTranscriber(
                     reportingOptions: [.volatileResults]
                 )
+                try Task.checkCancellation()
                 guard let source = AVAudioFormat(
                     commonFormat: .pcmFormatFloat32,
                     sampleRate: sampleRate,
@@ -215,7 +215,7 @@ public final class SpeechAnalyzerStreamingSession: @unchecked Sendable {
                     continuation.finish()
                     consumer.cancel()
                     await analyzer.cancelAndFinishNow()
-                    return
+                    throw CancellationError()
                 }
 
                 try await analyzer.start(inputSequence: stream)
@@ -223,12 +223,7 @@ public final class SpeechAnalyzerStreamingSession: @unchecked Sendable {
             }
 
             withLock { $0.startTask = task }
-            do {
-                try await task.value
-            } catch {
-                withLock { $0.startError = error }
-                throw error
-            }
+            try await task.value
             return
         }
         #endif
@@ -257,27 +252,23 @@ public final class SpeechAnalyzerStreamingSession: @unchecked Sendable {
     public func finish() async throws -> String {
         #if canImport(Speech)
         if #available(macOS 26.0, *) {
-            let pendingStart = withLock { $0.startTask }
-            if let pendingStart {
-                try await pendingStart.value
-            }
-            if let error = withLock({ $0.startError }) {
-                throw error
+            guard let pendingStart = withLock({ $0.startTask }) else { throw CancellationError() }
+            try await pendingStart.value
+            try withLock { state in
+                guard !state.isStopped else { throw CancellationError() }
+                state.isStopped = true
             }
             drainPendingLocked(flushRemainder: true)
             let state: (analyzer: SpeechAnalyzer?, continuation: AsyncStream<AnalyzerInput>.Continuation?, consumer: Task<Void, Error>?) = withLock { s in
-                s.isStopped = true
                 let cont = s._continuation as? AsyncStream<AnalyzerInput>.Continuation
                 s._continuation = nil
                 return (s._analyzer as? SpeechAnalyzer, cont, s.consumerTask)
             }
-            state.continuation?.finish()
-            if let analyzer = state.analyzer {
-                try await analyzer.finalizeAndFinishThroughEndOfInput()
-            }
-            if let consumer = state.consumer {
-                try await consumer.value
-            }
+            guard let continuation = state.continuation, let analyzer = state.analyzer,
+                  let consumer = state.consumer else { throw CancellationError() }
+            continuation.finish()
+            try await analyzer.finalizeAndFinishThroughEndOfInput()
+            try await consumer.value
             return withLock { $0.finalizedTranscript }
         }
         #endif
@@ -310,10 +301,10 @@ public final class SpeechAnalyzerStreamingSession: @unchecked Sendable {
         #endif
     }
 
-    private func withLock<T>(_ body: (SpeechAnalyzerStreamingSession) -> T) -> T {
+    private func withLock<T>(_ body: (SpeechAnalyzerStreamingSession) throws -> T) rethrows -> T {
         lock.lock()
         defer { lock.unlock() }
-        return body(self)
+        return try body(self)
     }
 
     #if canImport(Speech)
