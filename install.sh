@@ -96,6 +96,20 @@ build_app() {
     cp "$source_dir/assets/rage-dictation.icns" "$bundle/Contents/Resources/AppIcon.icns"
   fi
   cp "$source_dir/assets/rage-menu-template.tiff" "$bundle/Contents/Resources/"
+  local onboarding=$source_dir/Resources/Onboarding
+  if [[ ! -d $onboarding ]]; then
+    echo "Missing onboarding resource directory: $onboarding" >&2
+    exit 1
+  fi
+  local image
+  for image in "$onboarding"/{step1-edit,step2-plus,step3-add}.png; do
+    if [[ ! -f $image ]]; then
+      echo "Missing onboarding image: $image" >&2
+      exit 1
+    fi
+  done
+  mkdir -p "$bundle/Contents/Resources/Onboarding"
+  cp "$onboarding"/*.png "$bundle/Contents/Resources/Onboarding/"
   codesign --force --sign - "$bundle"
   codesign --verify --strict "$bundle"
 }

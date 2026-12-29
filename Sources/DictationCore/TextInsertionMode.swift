@@ -252,14 +252,17 @@ public final class InputMethodIPCServer: @unchecked Sendable {
 
 public struct InputMethodStatus: Equatable, Sendable {
     public let isInstalled: Bool
+    public let isRegistered: Bool
     public let isEnabled: Bool
     public let isSelected: Bool
     public let isConnected: Bool
     public let hasActiveClient: Bool
     public let summary: String
+    public var isActivated: Bool { isEnabled || isSelected || (isConnected && hasActiveClient) }
 
     public init(
         isInstalled: Bool,
+        isRegistered: Bool = false,
         isEnabled: Bool,
         isSelected: Bool,
         isConnected: Bool,
@@ -267,6 +270,7 @@ public struct InputMethodStatus: Equatable, Sendable {
         summary: String
     ) {
         self.isInstalled = isInstalled
+        self.isRegistered = isRegistered
         self.isEnabled = isEnabled
         self.isSelected = isSelected
         self.isConnected = isConnected
@@ -482,28 +486,25 @@ public enum InputMethodInstaller {
         codesign.waitUntilExit()
 
         if registerWithTIS {
-            let status = TISRegisterInputSource(installURL as CFURL)
-            guard status == noErr else {
-                throw InputMethodInstallerError.registrationFailed(status)
-            }
-            if let parent = findSource(id: bundleIdentifier) {
-                _ = TISEnableInputSource(parent)
-            }
-            if let mode = findSource(id: inputModeID) {
-                _ = TISEnableInputSource(mode)
-            }
+            try registerInputSource(at: installURL)
+        }
+    }
+
+    public static func registerInputSource(at installURL: URL = defaultInstallURL) throws {
+        let status = TISRegisterInputSource(installURL as CFURL)
+        guard status == noErr else {
+            throw InputMethodInstallerError.registrationFailed(status)
         }
     }
 
     @discardableResult
     public static func selectInputSource() -> Bool {
-        if let parent = findSource(id: bundleIdentifier) {
-            _ = TISEnableInputSource(parent)
-        }
-        guard let mode = findSource(id: inputModeID) ?? findSource(id: bundleIdentifier) else {
+        let entries = enabledInputSources() ?? []
+        guard entries.isEmpty || isEnabledInHIToolbox(entries: entries),
+              let mode = findSource(id: inputModeID, includeAllInstalled: false),
+              boolProperty(mode, key: kTISPropertyInputSourceIsSelectCapable) else {
             return false
         }
-        _ = TISEnableInputSource(mode)
         return TISSelectInputSource(mode) == noErr
     }
 
@@ -513,16 +514,37 @@ public enum InputMethodInstaller {
     ) -> InputMethodStatus {
         let binaryPath = installURL.appendingPathComponent("Contents/MacOS/\(executableName)").path
         let isInstalled = FileManager.default.isExecutableFile(atPath: binaryPath)
-        let parent = findSource(id: bundleIdentifier)
-        let mode = findSource(id: inputModeID)
-        let parentEnabled = parent.map { boolProperty($0, key: kTISPropertyInputSourceIsEnabled) } ?? false
-        let modeEnabled = mode.map { boolProperty($0, key: kTISPropertyInputSourceIsEnabled) } ?? false
-        let isEnabled = parent != nil ? (parentEnabled && modeEnabled) : modeEnabled
-        let isSelected = mode.map { boolProperty($0, key: kTISPropertyInputSourceIsSelected) } ?? false
+        // An all-installed lookup of the mode can make TIS report it enabled before the user adds it.
+        let installedParent = findSource(id: bundleIdentifier, includeAllInstalled: true)
+        let enabledEntries = enabledInputSources()
+        let enabledMode = findSource(id: inputModeID, includeAllInstalled: false)
+        let isEnabled = resolveIsEnabled(
+            hitoolboxEntries: enabledEntries,
+            enabledModeIsEnabled: enabledMode.map { boolProperty($0, key: kTISPropertyInputSourceIsEnabled) } ?? false
+        )
+        let isSelected = isInputMethodSelected(
+            enabledModeIsSelected: enabledMode.map { boolProperty($0, key: kTISPropertyInputSourceIsSelected) } ?? false,
+            currentSourceID: currentKeyboardInputSourceID()
+        )
         let ping = InputMethodIPC.send(.ping, socketPath: socketPath, timeoutMs: 40)
-        let isConnected = ping?.ok == true
-        let hasActiveClient = ping?.activeClient == true
+        return evaluateStatus(
+            isInstalled: isInstalled,
+            isRegistered: installedParent != nil || enabledMode != nil || isEnabled,
+            isEnabled: isEnabled,
+            isSelected: isSelected,
+            isConnected: ping?.ok == true,
+            hasActiveClient: ping?.activeClient == true
+        )
+    }
 
+    public static func evaluateStatus(
+        isInstalled: Bool,
+        isRegistered: Bool,
+        isEnabled: Bool,
+        isSelected: Bool,
+        isConnected: Bool,
+        hasActiveClient: Bool
+    ) -> InputMethodStatus {
         let summary: String
         if !isInstalled {
             summary = "Not installed. Click Install & Register to set up."
@@ -531,12 +553,15 @@ public enum InputMethodInstaller {
         } else if isSelected {
             summary = "Selected in Input Sources — focus any text field to connect."
         } else if isEnabled {
-            summary = "Installed — select \"Rage Dictation\" in Keyboard → Input Sources."
+            summary = "Added in Input Sources — select \"Rage Dictation\" in the Input menu to activate it."
+        } else if isRegistered {
+            summary = "Installed — add \"Rage Dictation\" in Keyboard → Input Sources."
         } else {
-            summary = "Installed — add \"Rage Dictation\" in Keyboard → Input Sources (log out & back in once if missing)."
+            summary = "Installed, awaiting macOS registration — log out and back in once, then add \"Rage Dictation\" in Keyboard → Input Sources."
         }
         return InputMethodStatus(
             isInstalled: isInstalled,
+            isRegistered: isRegistered,
             isEnabled: isEnabled,
             isSelected: isSelected,
             isConnected: isConnected,
@@ -545,9 +570,41 @@ public enum InputMethodInstaller {
         )
     }
 
-    private static func findSource(id: String) -> TISInputSource? {
+    private static func enabledInputSources() -> [Any]? {
+        CFPreferencesCopyAppValue(
+            "AppleEnabledInputSources" as CFString,
+            "com.apple.HIToolbox" as CFString
+        ) as? [Any]
+    }
+
+    static func resolveIsEnabled(hitoolboxEntries: [Any]?, enabledModeIsEnabled: Bool) -> Bool {
+        guard let hitoolboxEntries, !hitoolboxEntries.isEmpty else {
+            return enabledModeIsEnabled
+        }
+        return isEnabledInHIToolbox(entries: hitoolboxEntries)
+    }
+
+    static func isEnabledInHIToolbox(entries: [Any]) -> Bool {
+        entries.contains { entry in
+            guard let dict = entry as? [String: Any] else { return false }
+            return dict["Input Mode"] as? String == inputModeID
+                || (dict["Input Mode"] == nil && dict["Bundle ID"] as? String == bundleIdentifier)
+        }
+    }
+
+    static func isInputMethodSelected(enabledModeIsSelected: Bool, currentSourceID: String?) -> Bool {
+        enabledModeIsSelected || currentSourceID == inputModeID || currentSourceID == bundleIdentifier
+    }
+
+    private static func currentKeyboardInputSourceID() -> String? {
+        guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue(),
+              let ptr = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return nil }
+        return Unmanaged<CFString>.fromOpaque(ptr).takeUnretainedValue() as String
+    }
+
+    private static func findSource(id: String, includeAllInstalled: Bool) -> TISInputSource? {
         let filter = [kTISPropertyInputSourceID as String: id] as CFDictionary
-        guard let list = TISCreateInputSourceList(filter, true)?.takeRetainedValue() as? [TISInputSource] else {
+        guard let list = TISCreateInputSourceList(filter, includeAllInstalled)?.takeRetainedValue() as? [TISInputSource] else {
             return nil
         }
         return list.first

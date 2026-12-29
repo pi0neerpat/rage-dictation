@@ -94,6 +94,13 @@ xcrun actool Resources/Assets.xcassets \
     --app-icon AppIcon \
     --output-partial-info-plist "$work_dir/asset-info.plist"
 cp assets/rage-menu-template.tiff "$contents/Resources/"
+onboarding=Resources/Onboarding
+[[ -d $onboarding ]] || die "Missing onboarding resource directory: $onboarding"
+for image in "$onboarding"/{step1-edit,step2-plus,step3-add}.png; do
+    [[ -f $image ]] || die "Missing onboarding image: $image"
+done
+mkdir -p "$contents/Resources/Onboarding"
+cp "$onboarding"/*.png "$contents/Resources/Onboarding/"
 cp "$binary" "$contents/MacOS/$bundle_executable"
 if [[ -n ${im_binary:-} && -x $im_binary ]]; then
     cp "$im_binary" "$contents/MacOS/RageDictationIM"
