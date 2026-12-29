@@ -65,12 +65,8 @@ if [[ $arch == universal ]]; then
     x86_64_dir=$(swift build "${swift_build_flags[@]}" --arch x86_64 --show-bin-path)
     lipo -create "$arm64_dir/RageDictation" "$x86_64_dir/RageDictation" -output "$work_dir/RageDictation"
     binary="$work_dir/RageDictation"
-    if [[ -x "$arm64_dir/RageDictationIM" && -x "$x86_64_dir/RageDictationIM" ]]; then
-        lipo -create "$arm64_dir/RageDictationIM" "$x86_64_dir/RageDictationIM" -output "$work_dir/RageDictationIM"
-        im_binary="$work_dir/RageDictationIM"
-    else
-        im_binary=
-    fi
+    im_binary="$work_dir/RageDictationIM"
+    lipo -create "$arm64_dir/RageDictationIM" "$x86_64_dir/RageDictationIM" -output "$im_binary"
 else
     swift build "${swift_build_flags[@]}"
     bin_dir=$(swift build "${swift_build_flags[@]}" --show-bin-path)
@@ -102,9 +98,17 @@ done
 mkdir -p "$contents/Resources/Onboarding"
 cp "$onboarding"/*.png "$contents/Resources/Onboarding/"
 cp "$binary" "$contents/MacOS/$bundle_executable"
-if [[ -n ${im_binary:-} && -x $im_binary ]]; then
-    cp "$im_binary" "$contents/MacOS/RageDictationIM"
-fi
+cp "$im_binary" "$contents/MacOS/RageDictationIM"
+im_app="$contents/Resources/RageDictationIM.app"
+cat > "$work_dir/main.swift" <<'SWIFT'
+import Foundation
+try InputMethodInstaller.assembleBundle(
+    binaryURL: URL(fileURLWithPath: CommandLine.arguments[1]),
+    at: URL(fileURLWithPath: CommandLine.arguments[2])
+)
+SWIFT
+swiftc Sources/DictationCore/TextInsertionMode.swift "$work_dir/main.swift" -o "$work_dir/assemble-im"
+"$work_dir/assemble-im" "$im_binary" "$im_app"
 
 notarize() {
     xcrun notarytool submit "$1" --wait \
@@ -113,19 +117,17 @@ notarize() {
     xcrun stapler validate "$2"
 }
 
+sign_args=(--force --sign -)
 if $signed; then
-    if [[ -f "$contents/MacOS/RageDictationIM" ]]; then
-        codesign --force --sign "$APPLE_IDENTITY" --options runtime --timestamp "$contents/MacOS/RageDictationIM"
-    fi
-    codesign --force --sign "$APPLE_IDENTITY" --options runtime --timestamp \
-        --entitlements "$SCRIPT_DIR/entitlements.plist" "$APP_DIR"
+    sign_args=(--force --sign "$APPLE_IDENTITY" --options runtime --timestamp)
+fi
+codesign "${sign_args[@]}" "$contents/MacOS/RageDictationIM"
+codesign "${sign_args[@]}" "$im_app"
+codesign --verify --strict --verbose=2 "$im_app"
+codesign "${sign_args[@]}" --entitlements "$SCRIPT_DIR/entitlements.plist" "$APP_DIR"
+if $signed; then
     ditto -c -k --keepParent "$APP_DIR" "$work_dir/app.zip"
     notarize "$work_dir/app.zip" "$APP_DIR"
-else
-    if [[ -f "$contents/MacOS/RageDictationIM" ]]; then
-        codesign --force --sign - "$contents/MacOS/RageDictationIM"
-    fi
-    codesign --force --sign - --entitlements "$SCRIPT_DIR/entitlements.plist" "$APP_DIR"
 fi
 codesign --verify --deep --strict --verbose=2 "$APP_DIR"
 if $signed; then

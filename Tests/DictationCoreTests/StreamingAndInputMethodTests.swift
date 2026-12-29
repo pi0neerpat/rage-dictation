@@ -80,39 +80,6 @@ final class StreamingAndInputMethodTests: XCTestCase {
         ))
     }
 
-    func testHIToolboxEnablementMatchesInputModeOrBundleWithoutMode() {
-        let bundle = InputMethodInstaller.bundleIdentifier
-        XCTAssertTrue(InputMethodInstaller.isEnabledInHIToolbox(entries: [
-            ["Input Mode": InputMethodInstaller.inputModeID],
-        ]))
-        XCTAssertTrue(InputMethodInstaller.isEnabledInHIToolbox(entries: [
-            ["Bundle ID": bundle],
-        ]))
-        XCTAssertFalse(InputMethodInstaller.isEnabledInHIToolbox(entries: [
-            ["Input Mode": "\(bundle).other", "Bundle ID": bundle],
-            ["Bundle ID": "com.apple.PressAndHold"],
-        ]))
-    }
-
-    func testResolveIsEnabledPrefersNonemptyHIToolboxEntries() {
-        XCTAssertFalse(InputMethodInstaller.resolveIsEnabled(
-            hitoolboxEntries: [["KeyboardLayout Name": "U.S."]],
-            enabledModeIsEnabled: true
-        ))
-        XCTAssertTrue(InputMethodInstaller.resolveIsEnabled(
-            hitoolboxEntries: [["Input Mode": InputMethodInstaller.inputModeID]],
-            enabledModeIsEnabled: false
-        ))
-        for entries: [Any]? in [nil, []] {
-            for enabled in [false, true] {
-                XCTAssertEqual(InputMethodInstaller.resolveIsEnabled(
-                    hitoolboxEntries: entries,
-                    enabledModeIsEnabled: enabled
-                ), enabled)
-            }
-        }
-    }
-
     func testInputMethodIPCLoopbackRoundTrip() throws {
         let socketPath = "/tmp/rd-im-\(UUID().uuidString.prefix(8)).sock"
         defer { try? FileManager.default.removeItem(atPath: socketPath) }

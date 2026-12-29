@@ -282,6 +282,9 @@ public struct InputMethodStatus: Equatable, Sendable {
 public enum InputMethodInstallerError: LocalizedError {
     case binaryNotFound
     case plistSerializationFailed
+    case invalidBundle
+    case signingFailed
+    case quarantineRemovalFailed
     case registrationFailed(OSStatus)
 
     public var errorDescription: String? {
@@ -290,6 +293,12 @@ public enum InputMethodInstallerError: LocalizedError {
             return "RageDictationIM companion binary was not found alongside the app."
         case .plistSerializationFailed:
             return "Could not serialize RageDictationIM Info.plist."
+        case .invalidBundle:
+            return "The bundled RageDictationIM.app is incomplete or its signature is invalid."
+        case .signingFailed:
+            return "Could not sign the development input method."
+        case .quarantineRemovalFailed:
+            return "Could not remove quarantine from the input method copy."
         case .registrationFailed(let status):
             return "Could not register Input Method with macOS (OSStatus \(status))."
         }
@@ -334,9 +343,14 @@ public enum InputMethodInstaller {
             .appendingPathComponent("Library/Input Methods/RageDictationIM.app", isDirectory: true)
     }
 
+    public static var bundledAppURL: URL? {
+        Bundle.main.url(forResource: executableName, withExtension: "app")
+    }
+
     public static func infoPlistDictionary() -> [String: Any] {
         [
             "CFBundleDevelopmentRegion": "en",
+            "CFBundleLocalizations": ["en"],
             "CFBundleDisplayName": displayName,
             "CFBundleExecutable": executableName,
             "CFBundleIdentifier": bundleIdentifier,
@@ -386,6 +400,10 @@ public enum InputMethodInstaller {
 
     public static func locateBinary() -> URL? {
         let fm = FileManager.default
+        if let bundledAppURL {
+            let binary = bundledAppURL.appendingPathComponent("Contents/MacOS/\(executableName)")
+            return fm.isExecutableFile(atPath: binary.path) ? binary : nil
+        }
         if let execDir = Bundle.main.executableURL?.deletingLastPathComponent() {
             let sibling = execDir.appendingPathComponent(executableName)
             if fm.isExecutableFile(atPath: sibling.path) { return sibling }
@@ -436,34 +454,24 @@ public enum InputMethodInstaller {
         }
     }
 
-    public static func installAndRegister(
-        binaryURL: URL,
-        installURL: URL = defaultInstallURL,
-        registerWithTIS: Bool = true
-    ) throws {
+    static func assembleBundle(binaryURL: URL, at bundleURL: URL) throws {
         let fm = FileManager.default
         guard fm.isExecutableFile(atPath: binaryURL.path) else {
             throw InputMethodInstallerError.binaryNotFound
         }
-        let contentsDir = installURL.appendingPathComponent("Contents", isDirectory: true)
+        let contentsDir = bundleURL.appendingPathComponent("Contents", isDirectory: true)
         let macOSDir = contentsDir.appendingPathComponent("MacOS", isDirectory: true)
         let resourcesDir = contentsDir.appendingPathComponent("Resources", isDirectory: true)
-        let enLprojDir = resourcesDir.appendingPathComponent("en.lproj", isDirectory: true)
         try fm.createDirectory(at: macOSDir, withIntermediateDirectories: true)
-        try fm.createDirectory(at: enLprojDir, withIntermediateDirectories: true)
-
-        let plistData = try infoPlistData()
-        try plistData.write(to: contentsDir.appendingPathComponent("Info.plist"), options: .atomic)
-        try infoPlistStringsContent().write(
-            to: enLprojDir.appendingPathComponent("InfoPlist.strings"),
-            atomically: true,
-            encoding: .utf8
-        )
+        try infoPlistData().write(to: contentsDir.appendingPathComponent("Info.plist"))
+        for language in ["en", "Base"] {
+            let directory = resourcesDir.appendingPathComponent("\(language).lproj")
+            try fm.createDirectory(at: directory, withIntermediateDirectories: true)
+            try infoPlistStringsContent().write(to: directory.appendingPathComponent("InfoPlist.strings"),
+                                               atomically: false, encoding: .utf8)
+        }
 
         let destIcon = resourcesDir.appendingPathComponent(iconFileName)
-        if fm.fileExists(atPath: destIcon.path) {
-            try fm.removeItem(at: destIcon)
-        }
         if let sourceIcon = locateIcon() {
             try fm.copyItem(at: sourceIcon, to: destIcon)
         } else {
@@ -471,19 +479,86 @@ public enum InputMethodInstaller {
         }
 
         let destBinary = macOSDir.appendingPathComponent(executableName)
-        if fm.fileExists(atPath: destBinary.path) {
-            try fm.removeItem(at: destBinary)
-        }
         try fm.copyItem(at: binaryURL, to: destBinary)
         try fm.setAttributes([.posixPermissions: 0o755], ofItemAtPath: destBinary.path)
+    }
 
-        let codesign = Process()
-        codesign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-        codesign.arguments = ["--force", "--sign", "-", installURL.path]
-        codesign.standardOutput = FileHandle.nullDevice
-        codesign.standardError = FileHandle.nullDevice
-        try? codesign.run()
-        codesign.waitUntilExit()
+    private static func hasRequiredFiles(at url: URL) -> Bool {
+        let contents = url.appendingPathComponent("Contents")
+        let fm = FileManager.default
+        guard fm.isExecutableFile(atPath: contents.appendingPathComponent("MacOS/\(executableName)").path),
+              let plist = NSDictionary(contentsOf: contents.appendingPathComponent("Info.plist")),
+              plist["CFBundleIdentifier"] as? String == bundleIdentifier,
+              plist["CFBundleExecutable"] as? String == executableName,
+              plist["CFBundleLocalizations"] as? [String] == ["en"] else { return false }
+        return [iconFileName, "en.lproj/InfoPlist.strings", "Base.lproj/InfoPlist.strings"].allSatisfy {
+            fm.isReadableFile(atPath: contents.appendingPathComponent("Resources/\($0)").path)
+        }
+    }
+
+    private static func isQuarantined(at url: URL) -> Bool {
+        [url, url.appendingPathComponent("Contents/MacOS/\(executableName)")].contains {
+            getxattr($0.path, "com.apple.quarantine", nil, 0, 0, 0) >= 0
+        }
+    }
+
+    /// Check before opening Keyboard settings, not on every status poll. Compares signed bundles even across same-version builds.
+    public static func needsInstallOrUpgrade(
+        installURL: URL = defaultInstallURL,
+        bundledAppURL: URL? = bundledAppURL
+    ) -> Bool {
+        guard hasRequiredFiles(at: installURL), !isQuarantined(at: installURL) else { return true }
+        if let bundledAppURL {
+            return !FileManager.default.contentsEqual(atPath: bundledAppURL.path, andPath: installURL.path)
+        }
+        let binary = installURL.appendingPathComponent("Contents/MacOS/\(executableName)")
+        guard let source = locateBinary(),
+              let built = try? source.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+              let installed = try? binary.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        else { return false }
+        return built > installed
+    }
+
+    private static func run(_ tool: String, _ arguments: [String]) throws -> Bool {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/bin/\(tool)")
+        process.arguments = arguments
+        try process.run()
+        process.waitUntilExit()
+        return process.terminationStatus == 0
+    }
+
+    public static func installAndRegister(
+        binaryURL: URL,
+        installURL: URL = defaultInstallURL,
+        registerWithTIS: Bool = true,
+        bundledAppURL: URL? = bundledAppURL
+    ) throws {
+        let fm = FileManager.default
+        let staging = installURL.deletingLastPathComponent().appendingPathComponent(".\(UUID().uuidString)")
+        try fm.createDirectory(at: staging, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: staging) }
+        let staged = staging.appendingPathComponent("\(executableName).app")
+        if let bundledAppURL {
+            try fm.copyItem(at: bundledAppURL, to: staged)
+            guard hasRequiredFiles(at: staged), try run("codesign", ["--verify", "--strict", staged.path]) else {
+                throw InputMethodInstallerError.invalidBundle
+            }
+        } else {
+            try assembleBundle(binaryURL: binaryURL, at: staged)
+            guard try run("codesign", ["--force", "--sign", "-", staged.path]) else {
+                throw InputMethodInstallerError.signingFailed
+            }
+        }
+
+        if (try? run("xattr", ["-dr", "com.apple.quarantine", staged.path])) != true {
+            if isQuarantined(at: staged) { throw InputMethodInstallerError.quarantineRemovalFailed }
+            NSLog("xattr failed, but the input method bundle and executable are not quarantined")
+        }
+        let flags = fm.fileExists(atPath: installURL.path) ? RENAME_SWAP : RENAME_EXCL
+        guard renamex_np(staged.path, installURL.path, UInt32(flags)) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
 
         if registerWithTIS {
             try registerInputSource(at: installURL)
@@ -499,8 +574,7 @@ public enum InputMethodInstaller {
 
     @discardableResult
     public static func selectInputSource() -> Bool {
-        let entries = enabledInputSources() ?? []
-        guard entries.isEmpty || isEnabledInHIToolbox(entries: entries),
+        guard isEnabledInPreferences(),
               let mode = findSource(id: inputModeID, includeAllInstalled: false),
               boolProperty(mode, key: kTISPropertyInputSourceIsSelectCapable) else {
             return false
@@ -516,12 +590,8 @@ public enum InputMethodInstaller {
         let isInstalled = FileManager.default.isExecutableFile(atPath: binaryPath)
         // An all-installed lookup of the mode can make TIS report it enabled before the user adds it.
         let installedParent = findSource(id: bundleIdentifier, includeAllInstalled: true)
-        let enabledEntries = enabledInputSources()
         let enabledMode = findSource(id: inputModeID, includeAllInstalled: false)
-        let isEnabled = resolveIsEnabled(
-            hitoolboxEntries: enabledEntries,
-            enabledModeIsEnabled: enabledMode.map { boolProperty($0, key: kTISPropertyInputSourceIsEnabled) } ?? false
-        )
+        let isEnabled = isEnabledInPreferences()
         let isSelected = isInputMethodSelected(
             enabledModeIsSelected: enabledMode.map { boolProperty($0, key: kTISPropertyInputSourceIsSelected) } ?? false,
             currentSourceID: currentKeyboardInputSourceID()
@@ -570,25 +640,23 @@ public enum InputMethodInstaller {
         )
     }
 
-    private static func enabledInputSources() -> [Any]? {
-        CFPreferencesCopyAppValue(
-            "AppleEnabledInputSources" as CFString,
-            "com.apple.HIToolbox" as CFString
-        ) as? [Any]
+    private static func isEnabledInPreferences() -> Bool {
+        let sources = "com.apple.inputsources" as CFString
+        let toolbox = "com.apple.HIToolbox" as CFString
+        CFPreferencesAppSynchronize(sources)
+        CFPreferencesAppSynchronize(toolbox)
+        return resolveIsEnabled(
+            thirdPartyEntries: CFPreferencesCopyAppValue("AppleEnabledThirdPartyInputSources" as CFString, sources) as? [Any],
+            hitoolboxEntries: CFPreferencesCopyAppValue("AppleEnabledInputSources" as CFString, toolbox) as? [Any]
+        )
     }
 
-    static func resolveIsEnabled(hitoolboxEntries: [Any]?, enabledModeIsEnabled: Bool) -> Bool {
-        guard let hitoolboxEntries, !hitoolboxEntries.isEmpty else {
-            return enabledModeIsEnabled
-        }
-        return isEnabledInHIToolbox(entries: hitoolboxEntries)
-    }
-
-    static func isEnabledInHIToolbox(entries: [Any]) -> Bool {
-        entries.contains { entry in
+    static func resolveIsEnabled(thirdPartyEntries: [Any]?, hitoolboxEntries: [Any]?) -> Bool {
+        ((thirdPartyEntries ?? []) + (hitoolboxEntries ?? [])).contains { entry in
             guard let dict = entry as? [String: Any] else { return false }
-            return dict["Input Mode"] as? String == inputModeID
-                || (dict["Input Mode"] == nil && dict["Bundle ID"] as? String == bundleIdentifier)
+            let matchesBundle = dict["Bundle ID"] as? String == bundleIdentifier
+            guard let mode = dict["Input Mode"] else { return matchesBundle }
+            return mode as? String == inputModeID && (dict["Bundle ID"] == nil || matchesBundle)
         }
     }
 
