@@ -15,9 +15,6 @@ struct LicenseFeedback: Equatable {
 }
 
 private enum Layout {
-    static let settingsSize = NSSize(width: 620, height: 600)
-    static let settingsMinSize = NSSize(width: 580, height: 540)
-    static let onboardingSize = NSSize(width: 856, height: 616)
     static let groupCornerRadius: CGFloat = 10
     static let borderOpacity: Double = 0.65
 }
@@ -112,13 +109,12 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
         self.onboardingCapture = onboardingCapture
 
         let window = NSWindow(
-            contentRect: NSRect(origin: .zero, size: Layout.settingsSize),
+            contentRect: NSRect(origin: .zero, size: SetupLayout.settingsMinSize),
             styleMask: [.titled, .closable, .resizable],
             backing: .buffered,
             defer: false
         )
         window.title = "Rage Dictation"
-        window.contentMinSize = Layout.settingsMinSize
         window.isReleasedWhenClosed = false
         window.collectionBehavior.insert(.moveToActiveSpace)
         super.init(window: window)
@@ -126,7 +122,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
         let hosting = NSHostingController(rootView: SettingsContentView(controller: self))
         hosting.sizingOptions = []
         window.contentViewController = hosting
-        window.setContentSize(Layout.settingsSize)
+        window.contentMinSize = SetupLayout.settingsMinSize
+        window.setContentSize(SetupLayout.settingsMinSize)
         window.center()
     }
 
@@ -188,11 +185,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
         } else {
             let styleMask: NSWindow.StyleMask = [.titled, .closable, .fullSizeContentView]
             let visibleFrame = NSScreen.main?.visibleFrame
-            let targetSize = Layout.onboardingSize
-            let windowSize = NSSize(
-                width: min(targetSize.width, visibleFrame?.width ?? targetSize.width),
-                height: min(targetSize.height, visibleFrame?.height ?? targetSize.height)
-            )
+            let windowSize = SetupLayout.onboardingSize
             let created = NSWindow(
                 contentRect: NSRect(origin: .zero, size: windowSize),
                 styleMask: styleMask,
@@ -207,10 +200,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
             toolbar.showsBaselineSeparator = false
             created.toolbar = toolbar
             created.toolbarStyle = .unified
-            created.contentMinSize = windowSize
-            created.contentMaxSize = windowSize
-            created.minSize = windowSize
-            created.maxSize = windowSize
             created.isReleasedWhenClosed = false
             created.collectionBehavior.insert(.moveToActiveSpace)
             created.delegate = self
@@ -220,11 +209,14 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
                     isStandalone: true,
                     onDone: { [weak self] in self?.finishOnboarding() }
                 )
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .frame(minWidth: windowSize.width, maxWidth: .infinity,
+                       minHeight: windowSize.height, maxHeight: .infinity)
                 .ignoresSafeArea(.container, edges: .top)
             )
             hosting.sizingOptions = []
             created.contentViewController = hosting
+            created.contentMinSize = windowSize
+            created.contentMaxSize = windowSize
             created.setContentSize(windowSize)
             created.makeFirstResponder(nil)
             if let visibleFrame {
@@ -316,16 +308,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, Obse
             if selectAfterInstall {
                 _ = InputMethodInstaller.selectInputSource()
             }
-        } catch {
-            inputMethodError = error.localizedDescription
-        }
-        refreshInputMethodStatus()
-    }
-
-    func registerInputMethod() {
-        inputMethodError = nil
-        do {
-            try InputMethodInstaller.registerInputSource()
         } catch {
             inputMethodError = error.localizedDescription
         }
@@ -484,29 +466,6 @@ private struct SettingsContentView: View {
     }
 
     var body: some View {
-        VStack(spacing: 8) {
-            trialBanner
-            settingsTabs
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onChange(of: controller.licenseState) { _, state in
-            if case .licensed = state { licenseKey = "" }
-        }
-        .alert("Delete downloaded model?", isPresented: Binding(
-            get: { modelToDelete != nil },
-            set: { if !$0 { modelToDelete = nil } }
-        )) {
-            Button("Cancel", role: .cancel) { modelToDelete = nil }
-            Button("Delete", role: .destructive) {
-                if let modelToDelete { controller.delete(modelToDelete.name) }
-                modelToDelete = nil
-            }
-        } message: {
-            Text("\(modelToDelete?.displayName ?? "This model") will be removed from this Mac.")
-        }
-    }
-
-    private var settingsTabs: some View {
         TabView(selection: tabSelection) {
             generalTab
                 .tabItem { Text("General") }
@@ -535,38 +494,22 @@ private struct SettingsContentView: View {
                 .tabItem { Text("About") }
                 .tag(SettingsTab.about)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private var trialBannerMessage: String? {
-        switch controller.licenseState {
-        case .trialActive(let daysRemaining, _):
-            return "Free trial · \(daysRemaining) day\(daysRemaining == 1 ? "" : "s") left"
-        case .trialExpired:
-            return "Dictation is paused because your trial expired."
-        default:
-            return nil
+        .frame(minWidth: SetupLayout.settingsMinSize.width, maxWidth: .infinity,
+               minHeight: SetupLayout.settingsMinSize.height, maxHeight: .infinity)
+        .onChange(of: controller.licenseState) { _, state in
+            if case .licensed = state { licenseKey = "" }
         }
-    }
-
-    @ViewBuilder
-    private var trialBanner: some View {
-        if let message = trialBannerMessage {
-            InsetGroupContainer {
-                HStack(spacing: 8) {
-                    Text(message)
-                        .font(.system(size: 12, weight: .medium))
-                    Spacer(minLength: 8)
-                    Button("Activate") { controller.selectedTab = .about }
-                    Button("Buy License — $30", action: controller.onBuyLicense)
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
+        .alert("Delete downloaded model?", isPresented: Binding(
+            get: { modelToDelete != nil },
+            set: { if !$0 { modelToDelete = nil } }
+        )) {
+            Button("Cancel", role: .cancel) { modelToDelete = nil }
+            Button("Delete", role: .destructive) {
+                if let modelToDelete { controller.delete(modelToDelete.name) }
+                modelToDelete = nil
             }
-            .padding(.horizontal, 16)
-            .padding(.top, 8)
+        } message: {
+            Text("\(modelToDelete?.displayName ?? "This model") will be removed from this Mac.")
         }
     }
 
