@@ -31,9 +31,9 @@ enum OnboardingAccessibilityGuide {
 
     static func summary(version: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion) -> String {
         if usesSystemProtectionOverride(version: version) {
-            return "In Privacy & Security → System & App Protection Override, add \(bundleName). This grants control of your Mac and all apps. The button may say Bypass System Protections."
+            return "Add \(bundleName) in Privacy & Security → System & App Protection Override so it can type into your apps."
         }
-        return "In Privacy & Security → Accessibility, add \(bundleName) so Rage Dictation can type into your apps."
+        return "Add \(bundleName) in Privacy & Security → Accessibility so it can type into your apps."
     }
 
     static func cards(version: OperatingSystemVersion = ProcessInfo.processInfo.operatingSystemVersion) -> [AccessibilityGuideCard] {
@@ -65,8 +65,12 @@ enum OnboardingAccessibilityGuide {
         ]
     }
 
-    static func isAccessibilityModeActive(savedMode: TextInsertionMode, choseAccessibility: Bool) -> Bool {
-        savedMode == .accessibility || choseAccessibility
+    static func initialStep2Mode(savedMode: TextInsertionMode?) -> TextInsertionMode {
+        savedMode ?? .inputMethod
+    }
+
+    static func step2Mode(savedMode: TextInsertionMode?, selection: TextInsertionMode?) -> TextInsertionMode {
+        selection ?? initialStep2Mode(savedMode: savedMode)
     }
 }
 

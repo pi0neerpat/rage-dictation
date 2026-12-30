@@ -80,6 +80,31 @@ final class StreamingAndInputMethodTests: XCTestCase {
         ))
     }
 
+    func testIMHotkeyTimingUsesPhysicalHoldDurationDespiteDelayedDelivery() throws {
+        var state = HotkeyStateMachine()
+        let down = InputMethodHotkeyNotification.userInfo(kind: "flagsChanged", keyCode: 54, modifierFlags: 0x00100000, timestamp: 10)
+        let up = InputMethodHotkeyNotification.userInfo(kind: "flagsChanged", keyCode: 54, modifierFlags: 0, timestamp: 11.5)
+        let downEvent = try XCTUnwrap(InputMethodHotkeyNotification.parse(down))
+        let upEvent = try XCTUnwrap(InputMethodHotkeyNotification.parse(up))
+        XCTAssertEqual(downEvent.timestamp, 10)
+        XCTAssertEqual(upEvent.timestamp, 11.5)
+        XCTAssertEqual(InputMethodHotkeyNotification.match(downEvent, binding: .default), .hotkeyDown)
+        XCTAssertEqual(InputMethodHotkeyNotification.match(upEvent, binding: .default), .hotkeyUp)
+        XCTAssertEqual(state.hotkeyDownDecision(at: downEvent.timestamp ?? 20).action, .startRecording(handsFree: false))
+        XCTAssertEqual(state.hotkeyUpDecision(at: upEvent.timestamp ?? 20.02).action, .stopRecording)
+    }
+
+    func testLegacyIMHotkeyPayloadLeavesTimestampUnset() throws {
+        let payload = InputMethodHotkeyNotification.userInfo(kind: "flagsChanged", keyCode: 54, modifierFlags: 0x00100000)
+        let parsed = try XCTUnwrap(InputMethodHotkeyNotification.parse(payload))
+        XCTAssertNil(parsed.timestamp)
+        XCTAssertEqual(InputMethodHotkeyNotification.match(parsed, binding: .default), .hotkeyDown)
+    }
+
+    func testInputMethodIPCDefaultTimeoutAllowsIMMainThreadDispatch() {
+        XCTAssertGreaterThanOrEqual(InputMethodIPC.defaultTimeoutMs, 500)
+    }
+
     func testInputMethodIPCLoopbackRoundTrip() throws {
         let socketPath = "/tmp/rd-im-\(UUID().uuidString.prefix(8)).sock"
         defer { try? FileManager.default.removeItem(atPath: socketPath) }

@@ -1,4 +1,5 @@
 import AppKit
+import DictationCore
 import XCTest
 @testable import RageDictation
 
@@ -61,12 +62,34 @@ final class OnboardingFlowTests: XCTestCase {
         }
     }
 
-    func testAccessibilityModeIsActiveWhenSavedOrChosen() {
+    func testStep2InitialModeUsesOnlyAnExplicitSavedPreference() throws {
+        let suite = "OnboardingFlowTests.\(UUID().uuidString)"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
         let guide = OnboardingAccessibilityGuide.self
-        XCTAssertFalse(guide.isAccessibilityModeActive(savedMode: .inputMethod, choseAccessibility: false))
-        XCTAssertTrue(guide.isAccessibilityModeActive(savedMode: .inputMethod, choseAccessibility: true))
-        XCTAssertTrue(guide.isAccessibilityModeActive(savedMode: .accessibility, choseAccessibility: false))
-        XCTAssertTrue(guide.isAccessibilityModeActive(savedMode: .accessibility, choseAccessibility: true))
+        XCTAssertNil(TextInsertionMode.saved(in: defaults))
+        XCTAssertEqual(TextInsertionMode.load(from: defaults), .accessibility)
+        XCTAssertEqual(guide.initialStep2Mode(savedMode: TextInsertionMode.saved(in: defaults)), .inputMethod)
+
+        defaults.set("invalid", forKey: TextInsertionMode.defaultsKey)
+        XCTAssertNil(TextInsertionMode.saved(in: defaults))
+        XCTAssertEqual(TextInsertionMode.load(from: defaults), .accessibility)
+        XCTAssertEqual(guide.initialStep2Mode(savedMode: TextInsertionMode.saved(in: defaults)), .inputMethod)
+
+        for savedMode in TextInsertionMode.allCases {
+            savedMode.save(to: defaults)
+            XCTAssertEqual(TextInsertionMode.saved(in: defaults), savedMode)
+            XCTAssertEqual(guide.initialStep2Mode(savedMode: TextInsertionMode.saved(in: defaults)), savedMode)
+        }
+    }
+
+    func testStep2ModeCanSwitchEitherWayRegardlessOfSavedMode() {
+        let guide = OnboardingAccessibilityGuide.self
+        for savedMode: TextInsertionMode? in [nil, .accessibility, .inputMethod] {
+            XCTAssertEqual(guide.step2Mode(savedMode: savedMode, selection: nil), savedMode ?? .inputMethod)
+            XCTAssertEqual(guide.step2Mode(savedMode: savedMode, selection: .accessibility), .accessibility)
+            XCTAssertEqual(guide.step2Mode(savedMode: savedMode, selection: .inputMethod), .inputMethod)
+        }
     }
 
     func testStepProgressPolicyForFirstRunAndReturningUsers() {

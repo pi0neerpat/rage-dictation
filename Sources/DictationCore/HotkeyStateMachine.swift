@@ -35,6 +35,26 @@ public struct HotkeyStateMachine {
     private var lastQuickTapUpTime: TimeInterval?
     private var suppressingCurrentRelease = false
 
+    public var isAwaitingRelease: Bool {
+        switch state {
+        case .pttDown, .chordIgnored, .handsFreeEntering, .handsFreeStopCandidate, .handsFreeChord:
+            return true
+        case .idle, .handsFree:
+            return false
+        }
+    }
+
+    public var isHoldingPTT: Bool {
+        if case .pttDown = state { return true }
+        return false
+    }
+
+    public func shouldReconcileRelease(for binding: HotkeyBinding, rawModifierFlags: UInt64, at now: TimeInterval) -> Bool {
+        guard case .pttDown(let downTime) = state, now - downTime >= 0.15,
+              case .preset(let preset) = binding else { return false }
+        return !preset.isPressed(in: rawModifierFlags)
+    }
+
     public var isHandsFree: Bool {
         switch state {
         case .handsFreeEntering, .handsFree, .handsFreeStopCandidate, .handsFreeChord:

@@ -178,6 +178,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var eventTap: CFMachPort?
     private var eventTapSource: CFRunLoopSource?
     private var eventTapUpgradeTimer: Timer?
+    private var hotkeyReleaseTimer: Timer?
     private var imHotkeyObserver: NSObjectProtocol?
     private var hotkeyEnabled = false
     private var audioQueue: AudioQueueRef?
@@ -210,6 +211,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var previewStop: DispatchWorkItem?
     private var hotkeyGeneration: UInt64 = 0
     private var hotkeyState = HotkeyStateMachine()
+    private var hotkeyEvents = HotkeyEventDeduplicator()
     private lazy var hotkeyBinding = HotkeyBinding.load(from: defaults)
     private var isRecordingHotkey = false
     private var takeModel = ModelCatalog.defaultModelName
@@ -693,24 +695,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func handleIMHotkeyNotification(_ notification: Notification) {
-        guard onboardingGate.sessionID == nil, eventTap == nil, !isRecordingHotkey, acceptsCaptureHotkeys,
-              !NSApp.isActive, !CGPreflightListenEventAccess() else {
-            return
+        guard onboardingGate.sessionID == nil, !isRecordingHotkey,
+              let event = InputMethodHotkeyNotification.parse(notification.userInfo) else { return }
+        let match = InputMethodHotkeyNotification.match(event, binding: hotkeyBinding)
+        guard isPendingDesktopRelease(match) ||
+              (eventTap == nil && acceptsCaptureHotkeys && !NSApp.isActive && !CGPreflightListenEventAccess()) else { return }
+        let now = event.timestamp ?? ProcessInfo.processInfo.systemUptime
+        let decision = decideHotkey(match, keyCode: event.keyCode, at: now,
+                                    isPhysicalTime: event.timestamp != nil, consumePress: false)
+        handleHotkeyAction(decision.action)
+    }
+
+    private func isPendingDesktopRelease(_ match: HotkeyEventMatch) -> Bool {
+        match == .hotkeyUp && hotkeyState.isAwaitingRelease && onboardingGate.sessionID == nil && !isRecordingHotkey
+    }
+
+    private func decideHotkey(_ match: HotkeyEventMatch, keyCode: UInt16, at now: TimeInterval,
+                              isPhysicalTime: Bool, consumePress: Bool) -> HotkeyDecision {
+        guard match != .ignore, match != .hotkeyRepeat,
+              hotkeyEvents.shouldHandle(match, keyCode: keyCode, at: now, isPhysicalTime: isPhysicalTime) else {
+            return HotkeyDecision(action: .none, consumeEvent: false)
         }
-        let match = InputMethodHotkeyNotification.match(notification.userInfo, binding: hotkeyBinding)
-        let now = ProcessInfo.processInfo.systemUptime
-        let decision: HotkeyDecision
         switch match {
         case .hotkeyDown:
-            decision = hotkeyState.hotkeyDownDecision(at: now, consumePress: false)
+            return hotkeyState.hotkeyDownDecision(at: now, consumePress: consumePress)
         case .hotkeyUp:
-            decision = hotkeyState.hotkeyUpDecision(at: now)
+            return hotkeyState.hotkeyUpDecision(at: now)
         case .otherKeyOrModifier:
-            decision = hotkeyState.otherKeyOrModifierPressedDecision(at: now)
+            return hotkeyState.otherKeyOrModifierPressedDecision(at: now)
         case .hotkeyRepeat, .ignore:
-            return
+            return HotkeyDecision(action: .none, consumeEvent: false)
         }
-        handleHotkeyAction(decision.action)
     }
 
     private func installEventTap() -> Bool {
@@ -761,28 +776,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if isRecordingHotkey || !acceptsCaptureHotkeys || event.getIntegerValueField(.eventSourceUserData) == UnicodeTyper.syntheticEventTag {
             return Unmanaged.passUnretained(event)
         }
+        let keyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
         let match = hotkeyBinding.matchEvent(
             isFlagsChanged: type == .flagsChanged,
             isKeyDown: type == .keyDown,
             isKeyUp: type == .keyUp,
             isAutoRepeat: event.getIntegerValueField(.keyboardEventAutorepeat) != 0,
-            keyCode: UInt16(event.getIntegerValueField(.keyboardEventKeycode)),
+            keyCode: keyCode,
             rawModifierFlags: event.flags.rawValue
         )
-        let now = ProcessInfo.processInfo.systemUptime
-        let decision: HotkeyDecision
-        switch match {
-        case .hotkeyDown:
-            decision = hotkeyState.hotkeyDownDecision(at: now, consumePress: !hotkeyBinding.isModifierOnly)
-        case .hotkeyUp:
-            decision = hotkeyState.hotkeyUpDecision(at: now)
-        case .hotkeyRepeat:
-            return nil
-        case .otherKeyOrModifier:
-            decision = hotkeyState.otherKeyOrModifierPressedDecision(at: now)
-        case .ignore:
-            return Unmanaged.passUnretained(event)
-        }
+        if match == .hotkeyRepeat { return nil }
+        let now = event.timestamp > 0 ? TimeInterval(event.timestamp) / 1_000_000_000.0 : ProcessInfo.processInfo.systemUptime
+        let decision = decideHotkey(match, keyCode: keyCode, at: now,
+                                    isPhysicalTime: event.timestamp > 0, consumePress: !hotkeyBinding.isModifierOnly)
         if decision.action != .none {
             let action = decision.action
             let generation = hotkeyGeneration
@@ -808,9 +814,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }) {
             monitors.append(local)
         }
+        if hotkeyReleaseTimer == nil {
+            let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
+                self?.reconcileHotkeyRelease()
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            hotkeyReleaseTimer = timer
+        }
     }
 
     private func stopFallbackMonitors() {
+        hotkeyReleaseTimer?.invalidate()
+        hotkeyReleaseTimer = nil
         monitors.forEach(NSEvent.removeMonitor)
         monitors.removeAll()
     }
@@ -833,10 +848,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func handleHotkey(_ event: NSEvent) {
-        if eventTap != nil || isRecordingHotkey || !acceptsCaptureHotkeys ||
-            event.cgEvent?.getIntegerValueField(.eventSourceUserData) == UnicodeTyper.syntheticEventTag {
-            return
-        }
+        guard event.cgEvent?.getIntegerValueField(.eventSourceUserData) != UnicodeTyper.syntheticEventTag else { return }
         let match = hotkeyBinding.matchEvent(
             isFlagsChanged: event.type == .flagsChanged,
             isKeyDown: event.type == .keyDown,
@@ -845,21 +857,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             keyCode: event.keyCode,
             rawModifierFlags: UInt64(event.modifierFlags.rawValue)
         )
-        let now = ProcessInfo.processInfo.systemUptime
-        let decision: HotkeyDecision
-        switch match {
-        case .hotkeyDown:
-            decision = hotkeyState.hotkeyDownDecision(at: now, consumePress: !hotkeyBinding.isModifierOnly)
-        case .hotkeyUp:
-            decision = hotkeyState.hotkeyUpDecision(at: now)
-        case .hotkeyRepeat:
-            return
-        case .otherKeyOrModifier:
-            decision = hotkeyState.otherKeyOrModifierPressedDecision(at: now)
-        case .ignore:
-            return
-        }
+        guard isPendingDesktopRelease(match) ||
+              (eventTap == nil && !isRecordingHotkey && acceptsCaptureHotkeys) else { return }
+        let now = event.timestamp > 0 ? event.timestamp : ProcessInfo.processInfo.systemUptime
+        let decision = decideHotkey(match, keyCode: event.keyCode, at: now,
+                                    isPhysicalTime: event.timestamp > 0, consumePress: !hotkeyBinding.isModifierOnly)
         handleHotkeyAction(decision.action)
+    }
+
+    private func reconcileHotkeyRelease() {
+        guard hotkeyState.isHoldingPTT, onboardingGate.sessionID == nil, eventTap == nil, !isRecordingHotkey,
+              case .preset(let preset) = hotkeyBinding else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        guard hotkeyState.shouldReconcileRelease(for: hotkeyBinding,
+                                                 rawModifierFlags: UInt64(NSEvent.modifierFlags.rawValue), at: now) else { return }
+        handleHotkeyAction(decideHotkey(.hotkeyUp, keyCode: preset.keyCode, at: now,
+                                        isPhysicalTime: true, consumePress: false).action)
     }
 
     private func stopHotkeyMonitoring() {
@@ -900,6 +913,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func resetHotkeyState() {
         hotkeyState.reset()
+        hotkeyEvents = HotkeyEventDeduplicator()
         hotkeyGeneration &+= 1
     }
 
@@ -1101,7 +1115,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let status = AudioQueueNewInputWithDispatchQueue(&audioQueue, &format, 0, callbackQueue) { [weak self] queue, buffer, timestamp, _, _ in
                 guard let self else { return }
                 let frames = Int(buffer.pointee.mAudioDataByteSize) / MemoryLayout<Float>.size
-                guard frames > 0 else { _ = AudioQueueEnqueueBuffer(queue, buffer, 0, nil); return }
+                guard frames > 0 else {
+                    self.logAudioQueueStatus(AudioQueueEnqueueBuffer(queue, buffer, 0, nil), operation: "AudioQueueEnqueueBuffer")
+                    return
+                }
                 let data = buffer.pointee.mAudioData.assumingMemoryBound(to: Float.self)
                 var rms: Float = 0
                 vDSP_rmsqv(data, 1, &rms, vDSP_Length(frames))
@@ -1152,7 +1169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     }
                 }
                 self.captureLock.unlock()
-                _ = AudioQueueEnqueueBuffer(queue, buffer, 0, nil)
+                self.logAudioQueueStatus(AudioQueueEnqueueBuffer(queue, buffer, 0, nil), operation: "AudioQueueEnqueueBuffer")
             }
             guard status == noErr, let queue = audioQueue else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(status)) }
             for _ in 0..<12 {
@@ -1160,6 +1177,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let allocated = AudioQueueAllocateBuffer(queue, 512 * format.mBytesPerFrame, &buffer)
                 guard allocated == noErr, let buffer else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(allocated)) }
                 let enqueued = AudioQueueEnqueueBuffer(queue, buffer, 0, nil)
+                logAudioQueueStatus(enqueued, operation: "AudioQueueEnqueueBuffer")
                 guard enqueued == noErr else { throw NSError(domain: NSOSStatusErrorDomain, code: Int(enqueued)) }
             }
             let started = AudioQueueStart(queue, nil)
@@ -1188,6 +1206,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private func logAudioQueueStatus(_ status: OSStatus, operation: String) {
+        if status != noErr { NSLog("%@ failed with OSStatus %d", operation, status) }
+    }
+
     private func cancelQuickTap() {
         guard isRecording else { return }
         if routesToOnboarding(activeTakeID) {
@@ -1210,8 +1232,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         captureWorkID = nil
         captureLock.unlock()
         if let audioQueue {
-            _ = AudioQueueStop(audioQueue, true)
-            _ = AudioQueueDispose(audioQueue, true)
+            logAudioQueueStatus(AudioQueueStop(audioQueue, true), operation: "AudioQueueStop")
+            logAudioQueueStatus(AudioQueueDispose(audioQueue, true), operation: "AudioQueueDispose")
             self.audioQueue = nil
         }
         captureLock.lock()
@@ -1251,9 +1273,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         previewStop = nil
         releasedAt = Date()
         if let audioQueue {
-            _ = AudioQueueFlush(audioQueue)
-            _ = AudioQueueStop(audioQueue, true)
-            _ = AudioQueueDispose(audioQueue, true)
+            logAudioQueueStatus(AudioQueueFlush(audioQueue), operation: "AudioQueueFlush")
+            logAudioQueueStatus(AudioQueueStop(audioQueue, true), operation: "AudioQueueStop")
+            logAudioQueueStatus(AudioQueueDispose(audioQueue, true), operation: "AudioQueueDispose")
             self.audioQueue = nil
         }
         captureLock.lock()
@@ -1448,7 +1470,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         if takeOutput.mode == .inputMethod {
-            let response = InputMethodIPC.send(.commit(text: text))
+            let command = InputMethodCommand.commit(text: text)
+            var response = InputMethodIPC.send(command)
+            if let failure = response, !failure.ok && !failure.activeClient {
+                Thread.sleep(forTimeInterval: 0.05)
+                response = InputMethodIPC.send(command)
+            }
             if let response, response.ok && response.activeClient {
                 return
             }

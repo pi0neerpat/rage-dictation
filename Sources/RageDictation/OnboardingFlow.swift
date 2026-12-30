@@ -2,6 +2,32 @@ import AppKit
 import DictationCore
 import SwiftUI
 
+enum OnboardingPracticeLayout {
+    static let instructionHeight: CGFloat = 44
+    static let hotkeyDividerTopSpacing: CGFloat = 20
+    static let hotkeyControlSpacing: CGFloat = 9
+}
+
+struct OnboardingPracticeControls<Instruction: View, Control: View>: View {
+    let instruction: Instruction
+    let control: Control
+
+    var body: some View {
+        VStack(spacing: 0) {
+            instruction
+                .font(.system(size: 14))
+                .foregroundStyle(Color(nsColor: .secondaryLabelColor))
+                .frame(height: OnboardingPracticeLayout.instructionHeight)
+
+            VStack(spacing: OnboardingPracticeLayout.hotkeyControlSpacing) {
+                Divider().padding(.top, OnboardingPracticeLayout.hotkeyDividerTopSpacing)
+                control
+            }
+            .layoutPriority(1)
+        }
+    }
+}
+
 enum OnboardingStep: Int, CaseIterable, Equatable {
     case intro = 0
     case audio = 1
@@ -170,7 +196,7 @@ struct OnboardingFlowView: View {
         case .intro:
             return EdgeInsets(top: 20, leading: 24, bottom: 27, trailing: 24)
         case .practice:
-            return EdgeInsets(top: 28, leading: 34, bottom: 26, trailing: 34)
+            return EdgeInsets(top: 20, leading: 34, bottom: 20, trailing: 34)
         default:
             return EdgeInsets(top: 28, leading: 34, bottom: 30, trailing: 34)
         }
@@ -368,7 +394,7 @@ struct OnboardingFlowView: View {
                         proxy.scrollTo("currentPrompt", anchor: .bottom)
                     }
                 }
-                .frame(height: 222)
+                .frame(height: 155)
             }
 
             ZStack {
@@ -384,12 +410,7 @@ struct OnboardingFlowView: View {
             }
             .frame(height: 60)
 
-            practiceInstruction
-                .font(.system(size: 14))
-                .foregroundStyle(Color(nsColor: .secondaryLabelColor))
-                .frame(minHeight: 34)
-
-            changeHotkeyButton
+            OnboardingPracticeControls(instruction: practiceInstruction, control: changeHotkeyButton)
 
             if let error = practiceState.error {
                 HStack(spacing: 10) {
@@ -509,35 +530,13 @@ struct OnboardingFlowView: View {
     }
 
     private var practiceInstruction: some View {
-        HStack(spacing: 5) {
-            switch practiceState.phase {
-            case .hold:
-                if pointerDown {
-                    practiceKeycap
-                }
-                Text("Let go to finish")
-            case .handsFree:
-                practiceKeycap
-                Button("Tap once to finish") { sendPractice(.finish) }
-                    .buttonStyle(.link)
-            case .transcribing:
-                Text("")
-                    .accessibilityHidden(true)
-            case .idle:
-                switch practiceState.progress.promptStage {
-                case .holdToTalk:
-                    Text("Press and hold")
-                    practiceKeycap
-                    Text("to talk")
-                case .handsFree:
-                    Text("Great job! Now double-press")
-                    practiceKeycap
-                    Text("for hands-free")
-                case .complete:
-                    Text("Great job! You've mastered both modes.")
-                }
-            }
-        }
+        OnboardingPracticeInstruction(
+            phase: practiceState.phase,
+            promptStage: practiceState.progress.promptStage,
+            pointerDown: pointerDown,
+            keycap: practiceKeycap,
+            onFinish: { sendPractice(.finish) }
+        )
     }
 
     private var practiceKeycap: some View {
@@ -706,7 +705,44 @@ struct OnboardingFlowView: View {
     }
 }
 
-private enum OnboardingWavePhase {
+struct OnboardingPracticeInstruction<Keycap: View>: View {
+    let phase: OnboardingWavePhase
+    let promptStage: OnboardingPracticeProgress.PromptStage
+    let pointerDown: Bool
+    let keycap: Keycap
+    let onFinish: () -> Void
+
+    var body: some View {
+        HStack(spacing: 5) {
+            switch phase {
+            case .hold:
+                if pointerDown { keycap }
+                Text("Let go to finish")
+            case .handsFree:
+                keycap
+                Button("Tap once to finish", action: onFinish)
+                    .buttonStyle(.link)
+            case .transcribing:
+                Text("").accessibilityHidden(true)
+            case .idle:
+                switch promptStage {
+                case .holdToTalk:
+                    Text("Press and hold")
+                    keycap
+                    Text("to talk")
+                case .handsFree:
+                    Text("Great job! Now double-press")
+                    keycap
+                    Text("for hands-free")
+                case .complete:
+                    Text("Great job! You've mastered both modes.")
+                }
+            }
+        }
+    }
+}
+
+enum OnboardingWavePhase {
     case idle, hold, handsFree, transcribing
 }
 
@@ -955,7 +991,7 @@ private struct OnboardingTerminal<Content: View>: View {
     }
 }
 
-private struct OnboardingKeycap: View {
+struct OnboardingKeycap: View {
     let label: String
     let pressed: Bool
     let dark: Bool

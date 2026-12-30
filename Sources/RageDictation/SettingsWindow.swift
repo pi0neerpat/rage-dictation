@@ -62,7 +62,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
     @Published private(set) var enginePrepareError: String?
     @Published private(set) var isRecordingShortcut = false
     @Published var setupStep: OnboardingStep = .intro
-    @Published var showAccessibilityBackup: Bool = false
     @Published var setupFocusToken = 0
     @Published var passedAudioPreviewEngine: SpeechEngine? = nil
     @Published var passedAudioPreviewTranscript: String = ""

@@ -569,57 +569,55 @@ struct OnboardingKeyboardView: View {
     @Environment(\.colorScheme) private var colorScheme
     @State private var accessibilityTrusted = AXIsProcessTrusted()
     @State private var keyboard = KeyboardSetupState()
+    @State private var selectedMode: TextInsertionMode?
 
     init(controller: SettingsWindowController, onBack: @escaping () -> Void, onContinue: @escaping () -> Void) {
         self.controller = controller
         self.onBack = onBack
         self.onContinue = onContinue
+        _selectedMode = State(initialValue: nil)
     }
 
-    private var accessibilityModeActive: Bool {
-        OnboardingAccessibilityGuide.isAccessibilityModeActive(
-            savedMode: controller.textInsertionMode, choseAccessibility: keyboard.choseAccessibility
+    private var pageMode: TextInsertionMode {
+        OnboardingAccessibilityGuide.step2Mode(
+            savedMode: TextInsertionMode.saved(in: controller.defaults), selection: selectedMode
         )
     }
 
+    private var accessibilityModeActive: Bool {
+        pageMode == .accessibility
+    }
+
     private var canContinue: Bool {
+        let savedMode = TextInsertionMode.saved(in: controller.defaults)
         if accessibilityModeActive {
-            return accessibilityTrusted && controller.textInsertionMode == .accessibility
+            return accessibilityTrusted && savedMode == .accessibility
         }
-        return keyboard.isActivated && controller.textInsertionMode == .inputMethod
+        return keyboard.isActivated && savedMode == .inputMethod
     }
 
     var body: some View {
         setupScreen(
             onBack: onBack, onContinue: onContinue, stepSatisfied: canContinue,
-            hasCompletedOnboarding: controller.defaults.bool(forKey: "hasCompletedOnboarding")
+            hasCompletedOnboarding: controller.defaults.bool(forKey: "hasCompletedOnboarding"),
+            footerUtility: AnyView(
+                Button(accessibilityModeActive ? "Use Keyboard instead" : "Use Accessibility instead") {
+                    selectedMode = accessibilityModeActive ? .inputMethod : .accessibility
+                    refreshAccessibility()
+                    refreshKeyboard()
+                }
+                .buttonStyle(.plain)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.secondary)
+                .pointingHandCursor()
+            )
         ) { size in
             VStack(spacing: 14) {
-                VStack(spacing: 5) {
-                    HStack(spacing: 11) {
-                        setupBadge("keyboard", size: 38, iconSize: 21, colorScheme: colorScheme, active: canContinue)
-                        Text("Add Rage Dictation Keyboard")
-                            .font(.system(size: 25, weight: .bold))
-                            .accessibilityAddTraits(.isHeader)
-                    }
-                    Text("Types into any app natively—no Accessibility permission needed.")
-                        .font(.system(size: 13.5))
-                        .foregroundStyle(.secondary)
+                if accessibilityModeActive {
+                    accessibilityInstructions
+                } else {
+                    keyboardInstructions
                 }
-
-                HStack(alignment: .top, spacing: SetupLayout.cardSpacing) {
-                    keyboardStep(1, action: "Click **Edit…**", image: "step1-edit",
-                                 aspect: 472 / 126, ring: CGRect(x: 0.841, y: 0.305, width: 0.140, height: 0.262))
-                    keyboardStep(2, action: "Click **+**", image: "step2-plus",
-                                 aspect: 640 / 469, ring: CGRect(x: 0.006, y: 0.906, width: 0.066, height: 0.090),
-                                 circularHighlight: true)
-                    keyboardStep(3, action: "Select **Rage Dictation** → **Add**", image: "step3-add",
-                                 aspect: SetupLayout.addImageAspect, ring: CGRect(x: 0.830, y: 0.872, width: 0.144, height: 0.092))
-                }
-                .accessibilityElement(children: .contain)
-                .accessibilityLabel("How to add Rage Dictation in System Settings")
-
-                keyboardDetails
             }
             .multilineTextAlignment(.center)
             .padding(.vertical, 12)
@@ -627,7 +625,7 @@ struct OnboardingKeyboardView: View {
         }
         .onAppear {
             refreshAccessibility()
-            refreshKeyboard(allowModeSwitch: !accessibilityModeActive)
+            refreshKeyboard()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refreshAccessibility()
@@ -639,15 +637,73 @@ struct OnboardingKeyboardView: View {
         .onReceive(DistributedNotificationCenter.default().publisher(
             for: Notification.Name(rawValue: kTISNotifySelectedKeyboardInputSourceChanged as String)
         )) { _ in refreshKeyboard() }
-        .task {
-            while !Task.isCancelled && (keyboard.shouldPoll || accessibilityModeActive) {
-                try? await Task.sleep(for: .milliseconds(1200))
+        .task(id: accessibilityModeActive ? Optional(accessibilityTrusted) : nil) {
+            while !Task.isCancelled && (!accessibilityModeActive || !accessibilityTrusted) {
+                try? await Task.sleep(for: .milliseconds(accessibilityModeActive ? 600 : 1200))
                 guard !Task.isCancelled else { return }
-                refreshAccessibility()
-                refreshKeyboard()
+                if accessibilityModeActive {
+                    refreshAccessibility()
+                } else {
+                    refreshKeyboard()
+                }
             }
         }
-        .sheet(isPresented: $controller.showAccessibilityBackup) { accessibilitySheet }
+    }
+
+    private var keyboardInstructions: some View {
+        VStack(spacing: 14) {
+            VStack(spacing: 5) {
+                HStack(spacing: 11) {
+                    setupBadge("keyboard", size: 38, iconSize: 21, colorScheme: colorScheme, active: canContinue)
+                    Text("Add Rage Dictation Keyboard")
+                        .font(.system(size: 25, weight: .bold))
+                        .accessibilityAddTraits(.isHeader)
+                }
+                Text("Types into any app natively—no Accessibility permission needed.")
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(.secondary)
+            }
+
+            HStack(alignment: .top, spacing: SetupLayout.cardSpacing) {
+                keyboardStep(1, action: "Click **Edit…**", image: "step1-edit",
+                             aspect: 472 / 126, ring: CGRect(x: 0.841, y: 0.305, width: 0.140, height: 0.262))
+                keyboardStep(2, action: "Click **+**", image: "step2-plus",
+                             aspect: 640 / 469, ring: CGRect(x: 0.006, y: 0.906, width: 0.066, height: 0.090),
+                             circularHighlight: true)
+                keyboardStep(3, action: "Select **Rage Dictation** → **Add**", image: "step3-add",
+                             aspect: SetupLayout.addImageAspect, ring: CGRect(x: 0.830, y: 0.872, width: 0.144, height: 0.092))
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("How to add Rage Dictation in System Settings")
+
+            keyboardDetails
+        }
+    }
+
+    private var accessibilityInstructions: some View {
+        VStack(spacing: 14) {
+            VStack(spacing: 5) {
+                Text(OnboardingAccessibilityGuide.title())
+                    .font(.system(size: 25, weight: .bold))
+                    .accessibilityAddTraits(.isHeader)
+                Text(OnboardingAccessibilityGuide.summary())
+                    .font(.system(size: 13.5))
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: 620)
+            }
+
+            HStack(alignment: .top, spacing: SetupLayout.cardSpacing) {
+                ForEach(OnboardingAccessibilityGuide.cards(), id: \.number) { card in
+                    keyboardStep(card.number, action: LocalizedStringKey(card.action), image: card.imageName,
+                                 aspect: card.aspectRatio, ring: card.highlightRect,
+                                 circularHighlight: card.circularHighlight, imageHeight: 190)
+                }
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("How to grant Accessibility access in System Settings")
+
+            accessibilityDetails
+        }
     }
 
     private var keyboardDetails: some View {
@@ -656,31 +712,9 @@ struct OnboardingKeyboardView: View {
             Button("Add Keyboard in System Settings", action: openKeyboardSettings)
                 .buttonStyle(OnboardingButtonStyle(canContinue ? .native : .primary, large: true))
 
-            if accessibilityModeActive {
-                Text("Accessibility mode is currently active")
-                    .font(.system(size: 13, weight: .semibold))
-                setupStatus(accessibilityTrusted ? "Accessibility Granted" : "Accessibility Access Needed",
-                            active: accessibilityTrusted, colorScheme: colorScheme)
-            } else {
-                setupStatus(keyboard.isActivated ? "Keyboard Activated" : "Waiting for Keyboard…",
-                            active: keyboard.isActivated, colorScheme: colorScheme)
-            }
-
-            HStack(spacing: 8) {
-                Button(accessibilityModeActive ? "Accessibility Instructions…" : "Need Accessibility instead?") {
-                    controller.showAccessibilityBackup = true
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.small)
-                .pointingHandCursor()
-
-                if accessibilityModeActive, !accessibilityTrusted {
-                    Button("Request Accessibility Access", action: requestAccessibility)
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .pointingHandCursor()
-                }
-            }
+            Text(keyboard.isActivated ? "Keyboard Activated" : "Waiting for Keyboard…")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(keyboard.isActivated ? setupGreenInk(colorScheme) : .secondary)
 
             if !accessibilityModeActive, status.isInstalled, !status.isRegistered {
                 Text(status.summary)
@@ -695,6 +729,17 @@ struct OnboardingKeyboardView: View {
             if let error = controller.inputMethodError, !accessibilityModeActive {
                 setupError(error)
             }
+        }
+    }
+
+    private var accessibilityDetails: some View {
+        VStack(spacing: 8) {
+            Button("Request Accessibility Access", action: requestAccessibility)
+                .buttonStyle(OnboardingButtonStyle(accessibilityTrusted ? .native : .primary, large: true))
+                .pointingHandCursor()
+            Text(accessibilityTrusted ? "Accessibility Granted" : "Waiting for Accessibility…")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(accessibilityTrusted ? setupGreenInk(colorScheme) : .secondary)
         }
     }
 
@@ -763,53 +808,6 @@ struct OnboardingKeyboardView: View {
         .setupCard(radius: 14)
     }
 
-    private var accessibilitySheet: some View {
-        VStack(spacing: 14) {
-            setupBadge("shield", size: 52, iconSize: 26, colorScheme: colorScheme, active: accessibilityTrusted)
-            Text(OnboardingAccessibilityGuide.title())
-                .font(.system(size: 20, weight: .bold))
-                .accessibilityAddTraits(.isHeader)
-            Text(OnboardingAccessibilityGuide.summary())
-                .font(.system(size: 13.5))
-                .foregroundStyle(.secondary)
-                .frame(maxWidth: 620)
-
-            HStack(alignment: .top, spacing: SetupLayout.cardSpacing) {
-                ForEach(OnboardingAccessibilityGuide.cards(), id: \.number) { card in
-                    keyboardStep(card.number, action: LocalizedStringKey(card.action), image: card.imageName,
-                                 aspect: card.aspectRatio, ring: card.highlightRect,
-                                 circularHighlight: card.circularHighlight, imageHeight: 220)
-                }
-            }
-            .accessibilityElement(children: .contain)
-            .accessibilityLabel("How to grant Accessibility access in System Settings")
-
-            if accessibilityTrusted {
-                setupStatus("Accessibility Granted", active: true, colorScheme: colorScheme)
-            } else {
-                Button("Request Accessibility Access", action: requestAccessibility)
-                    .buttonStyle(OnboardingButtonStyle(.primary, large: true))
-                    .pointingHandCursor()
-            }
-
-            Button(accessibilityTrusted ? "Done" : "Cancel") { controller.showAccessibilityBackup = false }
-                .buttonStyle(OnboardingButtonStyle(.native))
-                .keyboardShortcut(.cancelAction)
-                .pointingHandCursor()
-        }
-        .multilineTextAlignment(.center)
-        .padding(26)
-        .frame(width: 700)
-        .onAppear { refreshAccessibility(choosingAccessibility: true) }
-        .task(id: accessibilityTrusted) {
-            while !accessibilityTrusted {
-                try? await Task.sleep(for: .milliseconds(600))
-                guard !Task.isCancelled else { return }
-                refreshAccessibility()
-            }
-        }
-    }
-
     private func openKeyboardSettings() {
         keyboard = KeyboardSetupState()
         controller.refreshInputMethodStatus()
@@ -822,37 +820,31 @@ struct OnboardingKeyboardView: View {
         refreshKeyboard()
     }
 
-    private func refreshKeyboard(allowModeSwitch: Bool = true) {
+    private func refreshKeyboard() {
+        guard !accessibilityModeActive else { return }
         controller.refreshInputMethodStatus()
         let status = controller.inputMethodStatus
-        // Preserve saved Accessibility mode until the keyboard is newly activated.
-        let canSwitch = allowModeSwitch && (!accessibilityModeActive || !keyboard.isActivated)
-        if canSwitch, status.isEnabled && !status.isSelected && !keyboard.didAutoSelect {
+        if status.isEnabled && !status.isSelected && !keyboard.didAutoSelect {
             keyboard.didAutoSelect = controller.selectInputMethodSource(openSettingsOnFailure: false)
         }
         keyboard.isActivated = controller.inputMethodStatus.isActivated
-        if canSwitch, keyboard.isActivated {
-            keyboard.choseAccessibility = false
-            if controller.textInsertionMode != .inputMethod {
-                controller.selectTextInsertionMode(.inputMethod)
-            }
+        if keyboard.isActivated, TextInsertionMode.saved(in: controller.defaults) != .inputMethod {
+            controller.selectTextInsertionMode(.inputMethod)
         }
     }
 
     private func requestAccessibility() {
         AccessibilityPermission.request()
-        refreshAccessibility(choosingAccessibility: true)
+        refreshAccessibility()
     }
 
-    private func refreshAccessibility(choosingAccessibility: Bool = false) {
+    private func refreshAccessibility() {
         let trusted = AXIsProcessTrusted()
         let trustChanged = trusted != accessibilityTrusted
         accessibilityTrusted = trusted
-        if trusted, choosingAccessibility || (trustChanged && controller.showAccessibilityBackup) {
-            keyboard.choseAccessibility = true
-            if controller.textInsertionMode != .accessibility {
-                controller.selectTextInsertionMode(.accessibility)
-            }
+        if trusted, accessibilityModeActive,
+           TextInsertionMode.saved(in: controller.defaults) != .accessibility {
+            controller.selectTextInsertionMode(.accessibility)
         }
         if trustChanged { controller.onPermissionsUpdated() }
     }
@@ -863,6 +855,7 @@ private func setupScreen<Content: View>(
     onContinue: @escaping () -> Void,
     stepSatisfied: Bool,
     hasCompletedOnboarding: Bool,
+    footerUtility: AnyView = AnyView(EmptyView()),
     @ViewBuilder content: @escaping (CGSize) -> Content
 ) -> some View {
     let canContinue = OnboardingStepProgressPolicy.canContinue(
@@ -885,6 +878,7 @@ private func setupScreen<Content: View>(
                 .buttonStyle(OnboardingButtonStyle(canContinue ? .primary : .native))
                 .disabled(!canContinue)
         }
+        .overlay { footerUtility }
         .padding(.horizontal, SetupLayout.screenPadding)
         .padding(.top, 20)
         .padding(.bottom, 26)

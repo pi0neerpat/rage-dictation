@@ -1,5 +1,6 @@
 import AppKit
 import DictationCore
+import SwiftUI
 import XCTest
 @testable import RageDictation
 
@@ -112,6 +113,53 @@ final class SettingsWindowUITests: XCTestCase {
                 controller.stopRecordingShortcut()
             }
         }
+    }
+
+    @MainActor
+    func testKeyboardAccessibilityAndPracticeFitStandaloneWindow() async throws {
+        let inputMethod = InputMethodInstaller.status()
+        try XCTSkipIf(inputMethod.isEnabled && !inputMethod.isSelected,
+                      "Opening Keyboard setup would switch the active input source")
+        try withSettingsController { controller, _ in
+            let size = SetupLayout.onboardingSize
+            XCTAssertEqual(size, NSSize(width: 856, height: 616))
+            let window = NSWindow(
+                contentRect: NSRect(origin: .zero, size: size),
+                styleMask: [.titled, .fullSizeContentView], backing: .buffered, defer: false
+            )
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+
+            for (step, mode) in [
+                (OnboardingStep.keyboard, TextInsertionMode.inputMethod),
+                (.keyboard, .accessibility),
+                (.practice, .inputMethod)
+            ] {
+                mode.save(to: controller.defaults)
+                controller.setupStep = step
+                let host = NSHostingView(
+                    rootView: OnboardingFlowView(controller: controller, isStandalone: true, onDone: {})
+                )
+                window.contentView = host
+                window.setContentSize(size)
+                window.orderFrontRegardless()
+                host.layoutSubtreeIfNeeded()
+                RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+                host.layoutSubtreeIfNeeded()
+
+                let scrollView = try XCTUnwrap(firstScrollView(in: host), "\(step) / \(mode)")
+                XCTAssertEqual(host.frame.size, size)
+                XCTAssertLessThanOrEqual(scrollView.contentView.documentRect.height, scrollView.documentVisibleRect.height + 1,
+                                         "\(step) / \(mode) needs vertical scrolling")
+                XCTAssertLessThanOrEqual(scrollView.contentView.documentRect.width, scrollView.documentVisibleRect.width + 1,
+                                         "\(step) / \(mode) needs horizontal scrolling")
+            }
+        }
+    }
+
+    private func firstScrollView(in view: NSView) -> NSScrollView? {
+        if let scrollView = view as? NSScrollView { return scrollView }
+        return view.subviews.lazy.compactMap { self.firstScrollView(in: $0) }.first
     }
 
     @MainActor
