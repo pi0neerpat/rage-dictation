@@ -18,11 +18,8 @@ enum SetupLayout {
 }
 
 struct KeyboardSetupState {
-    var choseAccessibility = false
     var isActivated = false
     var didAutoSelect = false
-
-    var shouldPoll: Bool { !choseAccessibility }
 }
 
 final class SetupWindow: NSWindow {

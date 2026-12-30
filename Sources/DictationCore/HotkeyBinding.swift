@@ -37,6 +37,11 @@ public enum HotkeyPreset: String, CaseIterable, Codable, Equatable, Hashable, Se
     public var displayName: String { details.displayName }
     public var keyCode: UInt16 { details.keyCode }
 
+    func isPressed(in rawModifierFlags: UInt64) -> Bool {
+        if self == .fn { return rawModifierFlags & details.deviceBit != 0 }
+        return HotkeyModifiers.fromRawModifierFlags(rawModifierFlags).contains(details.modifiers)
+    }
+
     fileprivate var details: (displayName: String, keyCode: UInt16, deviceBit: UInt64, modifiers: HotkeyModifiers) {
         switch self {
         case .rightCommand: return ("Right ⌘", 54, 0x0010, .command)
@@ -112,6 +117,9 @@ public enum HotkeyBinding: Codable, Equatable, Hashable, Sendable {
                 let deviceModifierMask: UInt64 = 0x207F
                 let pressedBits = rawModifierFlags & (deviceModifierMask | details.deviceBit)
                 let modifiers = HotkeyModifiers.fromRawModifierFlags(rawModifierFlags)
+                if pressedBits == 0 && !details.modifiers.isEmpty {
+                    return modifiers == details.modifiers ? .hotkeyDown : .hotkeyUp
+                }
                 return pressedBits == details.deviceBit && modifiers.isSubset(of: details.modifiers)
                     ? .hotkeyDown : .hotkeyUp
             }

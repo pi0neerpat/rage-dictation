@@ -1,4 +1,6 @@
+import AppKit
 import Foundation
+import SwiftUI
 import XCTest
 @testable import RageDictation
 
@@ -23,6 +25,41 @@ final class OnboardingAndSettingsUITests: XCTestCase {
             precondition(layout.settingsMinSize.width >= rowWidth + 17 + 20)
             precondition(layout.onboardingSize.height >= 616 && layout.settingsMinSize.height >= 616)
             """)
+    }
+
+    @MainActor
+    func testPracticeHotkeyButtonKeepsItsRenderedYAcrossInstructionStates() {
+        _ = NSApplication.shared
+        let keycap = OnboardingKeycap(label: "Right ⌘", pressed: false, dark: false)
+        let instructions = [
+            OnboardingPracticeInstruction(phase: .idle, promptStage: .holdToTalk, pointerDown: false, keycap: keycap, onFinish: {}),
+            OnboardingPracticeInstruction(phase: .hold, promptStage: .holdToTalk, pointerDown: false, keycap: keycap, onFinish: {}),
+            OnboardingPracticeInstruction(phase: .hold, promptStage: .holdToTalk, pointerDown: true, keycap: keycap, onFinish: {}),
+            OnboardingPracticeInstruction(phase: .handsFree, promptStage: .handsFree, pointerDown: false, keycap: keycap, onFinish: {}),
+            OnboardingPracticeInstruction(phase: .transcribing, promptStage: .holdToTalk, pointerDown: false, keycap: keycap, onFinish: {}),
+            OnboardingPracticeInstruction(phase: .idle, promptStage: .handsFree, pointerDown: false, keycap: keycap, onFinish: {}),
+            OnboardingPracticeInstruction(phase: .idle, promptStage: .complete, pointerDown: false, keycap: keycap, onFinish: {})
+        ]
+
+        let positions = instructions.map { instruction in
+            let measuredY = PracticeButtonY()
+            let content = PracticeLayoutMeasurement(instruction: AnyView(instruction)) { measuredY.value = $0 }
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 562, height: 400),
+                                  styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.contentView = NSHostingView(rootView: content)
+            window.makeKeyAndOrderFront(nil)
+            window.displayIfNeeded()
+            window.contentView?.needsLayout = true
+            window.contentView?.layoutSubtreeIfNeeded()
+            RunLoop.current.run(until: Date().addingTimeInterval(0.05))
+            let y = measuredY.value
+            window.close()
+            return y
+        }
+
+        XCTAssertTrue(positions.allSatisfy { $0 > 0 })
+        XCTAssertEqual(Set(positions).count, 1, "Change Hotkey moved between practice instruction states")
     }
 
     func testUntrustedRequestPromptsAndOpensAccessibilityPane() throws {
@@ -76,20 +113,6 @@ final class OnboardingAndSettingsUITests: XCTestCase {
             """)
     }
 
-    func testKeyboardPollingContinuesAfterActivationUntilUserChoosesAccessibility() throws {
-        try checkSetupSupport("""
-            UserDefaults.standard.register(defaults: ["textInsertionMode": "accessibility"])
-            var state = KeyboardSetupState()
-            precondition(state.shouldPoll)
-            state.choseAccessibility = true
-            precondition(!state.shouldPoll)
-            state = KeyboardSetupState()
-            precondition(state.shouldPoll)
-            state.isActivated = true
-            precondition(state.shouldPoll)
-            """)
-    }
-
     private func checkSetupSupport(_ checks: String, file: StaticString = #filePath, line: UInt = #line) throws {
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent()
@@ -105,5 +128,29 @@ final class OnboardingAndSettingsUITests: XCTestCase {
         try input.fileHandleForWriting.close()
         swift.waitUntilExit()
         XCTAssertEqual(swift.terminationStatus, 0, file: file, line: line)
+    }
+}
+
+private final class PracticeButtonY {
+    var value: CGFloat = 0
+}
+
+private struct PracticeLayoutMeasurement: View {
+    let instruction: AnyView
+    let onButtonY: (CGFloat) -> Void
+
+    var body: some View {
+        OnboardingPracticeControls(instruction: instruction, control: measuredButton)
+            .frame(width: 562, height: 400, alignment: .top)
+            .coordinateSpace(name: "practice")
+    }
+
+    private var measuredButton: some View {
+        Button("Change Hotkey") {}
+            .buttonStyle(.bordered)
+            .controlSize(.small)
+            .onGeometryChange(for: CGFloat.self) { geometry in
+                geometry.frame(in: .named("practice")).minY
+            } action: { onButtonY($0) }
     }
 }

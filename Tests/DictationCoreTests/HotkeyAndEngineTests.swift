@@ -26,7 +26,7 @@ final class HotkeyAndEngineTests: XCTestCase {
             XCTAssertEqual(match(0), .hotkeyUp)
             XCTAssertEqual(match(soloFlags | otherDeviceBit), .hotkeyUp)
             XCTAssertEqual(match(soloFlags | 0x00020000), .hotkeyUp)
-            XCTAssertEqual(match(soloFlags & 0x001E0000), .hotkeyUp)
+            XCTAssertEqual(match(soloFlags & 0x001E0000), preset == .fn ? .hotkeyUp : .hotkeyDown)
             XCTAssertEqual(match(soloFlags, key: keyCode + 1), .otherKeyOrModifier)
             if preset != .fn {
                 XCTAssertEqual(match(soloFlags | 0x00800000), .hotkeyDown)

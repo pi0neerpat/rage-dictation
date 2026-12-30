@@ -21,8 +21,11 @@ public enum TextInsertionMode: String, CaseIterable, Codable, Equatable, Hashabl
     }
 
     public static func load(from defaults: UserDefaults) -> TextInsertionMode {
-        guard let raw = defaults.string(forKey: defaultsKey) else { return .default }
-        return Self(rawValue: raw) ?? .default
+        saved(in: defaults) ?? .default
+    }
+
+    public static func saved(in defaults: UserDefaults) -> TextInsertionMode? {
+        defaults.string(forKey: defaultsKey).flatMap(Self.init(rawValue:))
     }
 
     public func save(to defaults: UserDefaults) {
@@ -83,6 +86,8 @@ public struct InputMethodResponse: Codable, Equatable, Sendable {
 }
 
 public enum InputMethodIPC {
+    public static let defaultTimeoutMs = 750
+
     public static var defaultSocketPath: String {
         FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Caches/rage-dictation-im.sock").path
@@ -91,7 +96,7 @@ public enum InputMethodIPC {
     public static func send(
         _ command: InputMethodCommand,
         socketPath: String = defaultSocketPath,
-        timeoutMs: Int = 50
+        timeoutMs: Int = defaultTimeoutMs
     ) -> InputMethodResponse? {
         let unavailable: InputMethodResponse?
         if case .commit = command {
@@ -124,17 +129,19 @@ public enum InputMethodIPC {
         }
         guard connected == 0 else { return unavailable }
 
-        let wroteAll = line.withUnsafeBytes { raw -> Bool in
-            guard let base = raw.baseAddress else { return false }
+        let bytesWritten = line.withUnsafeBytes { raw -> Int in
+            guard let base = raw.baseAddress else { return 0 }
             var offset = 0
             while offset < line.count {
                 let n = Darwin.write(fd, base.advanced(by: offset), line.count - offset)
-                if n <= 0 { return false }
+                if n <= 0 { break }
                 offset += n
             }
-            return true
+            return offset
         }
-        guard wroteAll else { return unavailable }
+        // The server can decode a complete payload even if writing its newline failed.
+        guard bytesWritten >= payload.count else { return unavailable }
+        guard bytesWritten == line.count else { return nil }
 
         var data = Data()
         var buf = [UInt8](repeating: 0, count: 1024)
@@ -254,7 +261,7 @@ public final class InputMethodIPCServer: @unchecked Sendable {
         defer { Darwin.close(fd) }
         var noSigPipe: Int32 = 1
         _ = setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
-        var tv = timeval(tv_sec: 0, tv_usec: 200_000)
+        var tv = timeval(tv_sec: 0, tv_usec: 750_000)
         _ = setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         _ = setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
 

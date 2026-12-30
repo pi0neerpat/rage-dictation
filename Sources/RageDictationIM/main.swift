@@ -28,6 +28,7 @@ final class RageDictationIMController: IMKInputController {
 
     override func handle(_ event: NSEvent!, client sender: Any!) -> Bool {
         guard let event else { return false }
+        if Self.activeController == nil { Self.activeController = self }
         let kind: String
         switch event.type {
         case .flagsChanged:
@@ -44,7 +45,8 @@ final class RageDictationIMController: IMKInputController {
             return false
         }
         let info = InputMethodHotkeyNotification.userInfo(
-            kind: kind, keyCode: event.keyCode, modifierFlags: UInt64(event.modifierFlags.rawValue)
+            kind: kind, keyCode: event.keyCode, modifierFlags: UInt64(event.modifierFlags.rawValue),
+            timestamp: event.timestamp
         )
         DistributedNotificationCenter.default().postNotificationName(
             InputMethodHotkeyNotification.name, object: nil, userInfo: info, deliverImmediately: true
@@ -108,7 +110,11 @@ let ipcServer = InputMethodIPCServer { command in
         RageDictationIMController.handleOnMain(command)
     }
 }
-try? ipcServer.start()
+do {
+    try ipcServer.start()
+} catch {
+    NSLog("Rage Dictation IM IPC server failed to start: %@", error.localizedDescription)
+}
 
 let app = NSApplication.shared
 withExtendedLifetime((imkServer, ipcServer)) {
