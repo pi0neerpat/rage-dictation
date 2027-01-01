@@ -1,5 +1,6 @@
 import AppKit
 import DictationCore
+import ServiceManagement
 import SwiftUI
 import XCTest
 @testable import RageDictation
@@ -157,6 +158,104 @@ final class SettingsWindowUITests: XCTestCase {
         }
     }
 
+    @MainActor
+    func testStandaloneReadyRegistersOnceWithoutOpeningSettings() async throws {
+        for registeredStatus in [SMAppService.Status.enabled, .requiresApproval] {
+            var status = SMAppService.Status.notRegistered
+            var registrations = 0
+            var menuRefreshes = 0
+            let manager = LoginItemManager(
+                status: { status },
+                register: { registrations += 1; status = registeredStatus },
+                unregister: { status = .notRegistered },
+                openSettings: { XCTFail("Default registration must stay quiet") }
+            )
+            try withSettingsController(loginItemManager: manager, onLoginItemChanged: { menuRefreshes += 1 }) { controller, _ in
+                controller.showOnboardingSheet(initialStep: .ready)
+                defer { controller.finishOnboarding() }
+                RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+                XCTAssertEqual(controller.loginItemStatus, registeredStatus)
+                XCTAssertNil(controller.loginItemError)
+                XCTAssertEqual(registrations, 1)
+                XCTAssertEqual(menuRefreshes, 1)
+
+                controller.setLoginItemEnabled(false)
+                XCTAssertEqual(controller.loginItemStatus, .notRegistered)
+                XCTAssertEqual(menuRefreshes, 2)
+                controller.setupStep = .intro
+                RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+                controller.setupStep = .ready
+                RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+                XCTAssertEqual(controller.loginItemStatus, .notRegistered)
+                XCTAssertEqual(registrations, 1)
+            }
+        }
+    }
+
+    @MainActor
+    func testSettingsReadySyncsLiveStatusAndAppliesExplicitChanges() async throws {
+        var status = SMAppService.Status.enabled
+        var registrations = 0
+        var settingsOpens = 0
+        var menuRefreshes = 0
+        let manager = LoginItemManager(
+            status: { status },
+            register: { registrations += 1; status = .requiresApproval },
+            unregister: { status = .notRegistered },
+            openSettings: { settingsOpens += 1 }
+        )
+        try withSettingsController(loginItemManager: manager, onLoginItemChanged: { menuRefreshes += 1 }) { controller, _ in
+            status = .notFound
+            controller.openSetup(step: .ready)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            XCTAssertEqual(controller.loginItemStatus, .notFound)
+            XCTAssertEqual(registrations, 0)
+            let beforeEnabling = menuRefreshes
+
+            controller.setLoginItemEnabled(true)
+            XCTAssertEqual(controller.loginItemStatus, .requiresApproval)
+            XCTAssertEqual(registrations, 1)
+            XCTAssertEqual(settingsOpens, 1)
+            XCTAssertEqual(menuRefreshes, beforeEnabling + 1)
+
+            status = .enabled
+            NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+            XCTAssertEqual(controller.loginItemStatus, .enabled)
+
+            let beforeDisabling = menuRefreshes
+            controller.setLoginItemEnabled(false)
+            XCTAssertEqual(controller.loginItemStatus, .notRegistered)
+            XCTAssertEqual(settingsOpens, 1)
+            XCTAssertEqual(menuRefreshes, beforeDisabling + 1)
+            XCTAssertNil(controller.loginItemError)
+        }
+    }
+
+    @MainActor
+    func testStandaloneReadyRegistrationFailureStaysInline() async throws {
+        var settingsOpens = 0
+        var menuRefreshes = 0
+        let manager = LoginItemManager(
+            status: { .notRegistered },
+            register: { throw CocoaError(.fileWriteNoPermission) },
+            unregister: { XCTFail("Registration failed") },
+            openSettings: { settingsOpens += 1 }
+        )
+        try withSettingsController(loginItemManager: manager, onLoginItemChanged: { menuRefreshes += 1 }) { controller, _ in
+            controller.showOnboardingSheet(initialStep: .ready)
+            defer { controller.finishOnboarding() }
+            RunLoop.main.run(until: Date().addingTimeInterval(0.1))
+            XCTAssertEqual(controller.loginItemStatus, .notRegistered)
+            XCTAssertNotNil(controller.loginItemError)
+            XCTAssertEqual(settingsOpens, 0)
+            XCTAssertEqual(menuRefreshes, 1)
+            NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: NSApp)
+            XCTAssertNotNil(controller.loginItemError)
+            controller.openLoginItemsSettings()
+            XCTAssertEqual(settingsOpens, 1)
+        }
+    }
+
     private func firstScrollView(in view: NSView) -> NSScrollView? {
         if let scrollView = view as? NSScrollView { return scrollView }
         return view.subviews.lazy.compactMap { self.firstScrollView(in: $0) }.first
@@ -165,6 +264,10 @@ final class SettingsWindowUITests: XCTestCase {
     @MainActor
     private func withSettingsController(
         setRecordingHotkey: @escaping (Bool) -> Void = { _ in },
+        loginItemManager: LoginItemManager = LoginItemManager(
+            status: { .notRegistered }, register: {}, unregister: {}, openSettings: {}
+        ),
+        onLoginItemChanged: @escaping () -> Void = {},
         _ test: (SettingsWindowController, NSWindow) throws -> Void
     ) throws {
         let app = NSApplication.shared
@@ -195,7 +298,9 @@ final class SettingsWindowUITests: XCTestCase {
             onActivateLicense: { _ in },
             onDeactivateLicense: {},
             onBuyLicense: {},
-            onboardingCapture: { _, _, _ in }
+            onboardingCapture: { _, _, _ in },
+            loginItemManager: loginItemManager,
+            onLoginItemChanged: onLoginItemChanged
         )
         let window = try XCTUnwrap(controller.window)
         defer {

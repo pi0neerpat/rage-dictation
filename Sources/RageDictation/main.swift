@@ -1,7 +1,6 @@
 import AppKit
 import Darwin
 import DictationCore
-import ServiceManagement
 import AudioToolbox
 import CoreAudio
 import Accelerate
@@ -383,8 +382,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let clipboard = NSMenuItem(title: "Copy to Clipboard", action: #selector(toggleCopyToClipboard), keyEquivalent: "")
         clipboard.state = copyToClipboard ? .on : .off
         menu.addItem(clipboard)
-        let login = NSMenuItem(title: "Open at Login", action: #selector(toggleLogin), keyEquivalent: "")
-        login.state = SMAppService.mainApp.status == .enabled ? .on : .off
+        let loginStatus = LoginItemManager.mainApp.status()
+        let loginTitle = loginStatus == .requiresApproval ? "Open at Login (Approve in Settings…)" : "Open at Login"
+        let login = NSMenuItem(title: loginTitle, action: #selector(toggleLogin), keyEquivalent: "")
+        login.state = loginStatus == .enabled ? .on : .off
         menu.addItem(login)
         if NSEvent.modifierFlags.contains(.option) || vmBridgeEnabled {
             let bridgeTitle: String
@@ -533,7 +534,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             onBuyLicense: { [weak self] in self?.buyLicense() },
             onboardingCapture: { [weak self] id, command, sink in
                 self?.handleOnboardingCapture(id: id, command: command, sink: sink)
-            }
+            },
+            onLoginItemChanged: { [weak self] in self?.refreshMenu() }
         )
         settingsWindowController = controller
         return controller
@@ -653,10 +655,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         refreshModelControls()
     }
     @objc private func toggleLogin() {
+        let loginItem = LoginItemManager.mainApp
         do {
-            if SMAppService.mainApp.status == .enabled { try SMAppService.mainApp.unregister() }
-            else { try SMAppService.mainApp.register() }
-        } catch { showError("Login setting failed", detail: error.localizedDescription) }
+            try loginItem.toggle()
+        } catch {
+            let bundle = Bundle.main
+            let detail = LoginItemManager.failureDetail(for: error, bundleURL: bundle.bundleURL,
+                                                       bundleIdentifier: bundle.bundleIdentifier) {
+                LoginItemManager.signingStatus(at: bundle.bundleURL)
+            }
+            showError("Login setting failed", detail: detail, openLoginItems: loginItem.openSettings)
+        }
         refreshMenu()
     }
     @objc private func quit() { NSApp.terminate(nil) }
@@ -1564,7 +1573,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func showError(_ title: String, detail: String) {
+    private func showError(_ title: String, detail: String, openLoginItems: (() -> Void)? = nil) {
         panel?.orderOut(nil)
         lastErrorMessage = "\(title): \(detail)"
         logMessage("\(title): \(detail)")
@@ -1577,7 +1586,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let alert = NSAlert()
         alert.messageText = title
         alert.informativeText = detail
-        alert.runModal()
+        if let openLoginItems {
+            alert.addButton(withTitle: "OK")
+            alert.addButton(withTitle: "Open Login Items Settings")
+            if alert.runModal() == .alertSecondButtonReturn { openLoginItems() }
+        } else {
+            alert.runModal()
+        }
     }
 }
 
