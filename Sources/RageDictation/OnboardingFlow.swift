@@ -94,6 +94,7 @@ struct OnboardingFlowView: View {
     @State private var pointerDown = false
     @State private var pointerPressSessionID: UUID?
     @State private var showHotkeyPopover = false
+    @State private var didAutoConfigureLogin = false
 
     private var hasCompletedOnboarding: Bool {
         controller.defaults.bool(forKey: "hasCompletedOnboarding")
@@ -185,6 +186,9 @@ struct OnboardingFlowView: View {
             cancelCapture()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            if controller.setupStep == .ready {
+                controller.syncLoginItemStatus()
+            }
             if controller.setupStep == .practice && controlActiveState == .key && practiceState.error == nil {
                 armPractice()
             }
@@ -593,6 +597,31 @@ struct OnboardingFlowView: View {
                 .accessibilityAddTraits(.isHeader)
             Text("Close this window to get started.")
                 .foregroundStyle(Color(nsColor: .secondaryLabelColor))
+            VStack(spacing: 6) {
+                Toggle("Start at login", isOn: Binding(
+                    get: { controller.loginItemStatus == .enabled || controller.loginItemStatus == .requiresApproval },
+                    set: { controller.setLoginItemEnabled($0) }
+                ))
+                    .toggleStyle(.checkbox)
+                    .font(.system(size: 13, weight: .medium))
+                    .pointingHandCursor()
+                if let loginItemError = controller.loginItemError {
+                    HStack(spacing: 5) {
+                        Text(loginItemError)
+                            .foregroundStyle(Color(nsColor: .systemRed))
+                        loginSettingsLink
+                    }
+                    .font(.system(size: 12))
+                } else if controller.loginItemStatus == .requiresApproval {
+                    HStack(spacing: 5) {
+                        Text("Needs approval in macOS Login Items ·")
+                            .foregroundStyle(Color(nsColor: .secondaryLabelColor))
+                        loginSettingsLink
+                    }
+                    .font(.system(size: 12))
+                }
+            }
+            .padding(.top, 8)
             if !isStandalone {
                 Button("Done", action: onDone)
                     .buttonStyle(OnboardingButtonStyle(.primary))
@@ -600,6 +629,11 @@ struct OnboardingFlowView: View {
             }
         }
         .multilineTextAlignment(.center)
+    }
+
+    private var loginSettingsLink: some View {
+        Button("Open Settings…") { controller.openLoginItemsSettings() }
+            .buttonStyle(.link)
     }
 
     private func navigate(to step: OnboardingStep) {
@@ -614,6 +648,15 @@ struct OnboardingFlowView: View {
             furthestStep = step
         }
         if step == .practice { armPractice() }
+        if step == .ready {
+            controller.syncLoginItemStatus()
+            if isStandalone && !didAutoConfigureLogin {
+                didAutoConfigureLogin = true
+                if controller.loginItemStatus == .notRegistered || controller.loginItemStatus == .notFound {
+                    controller.setLoginItemEnabled(true, openSettingsOnApproval: false)
+                }
+            }
+        }
     }
 
     private func startPreview() {

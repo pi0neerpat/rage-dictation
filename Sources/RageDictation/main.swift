@@ -534,7 +534,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             onBuyLicense: { [weak self] in self?.buyLicense() },
             onboardingCapture: { [weak self] id, command, sink in
                 self?.handleOnboardingCapture(id: id, command: command, sink: sink)
-            }
+            },
+            onLoginItemChanged: { [weak self] in self?.refreshMenu() }
         )
         settingsWindowController = controller
         return controller

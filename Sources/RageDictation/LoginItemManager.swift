@@ -18,31 +18,48 @@ struct LoginItemManager {
     private static let serviceErrorDomain = "SMAppServiceErrorDomain"
 
     func toggle() throws {
-        switch status() {
-        case .enabled:
+        _ = try setEnabled(status() != .enabled)
+    }
+
+    @discardableResult
+    func setEnabled(_ enabled: Bool, openSettingsOnApproval: Bool = true) throws -> SMAppService.Status {
+        let initialStatus = status()
+        switch (enabled, initialStatus) {
+        case (false, .enabled), (false, .requiresApproval):
             do {
                 try unregister()
             } catch let error as NSError {
-                guard Self.isServiceError(error, kSMErrorJobNotFound), status() == .notRegistered else {
+                let currentStatus = status()
+                guard Self.isServiceError(error, kSMErrorJobNotFound),
+                      currentStatus == .notRegistered || currentStatus == .notFound else {
                     throw error
                 }
+                return currentStatus
             }
-        case .requiresApproval:
-            openSettings()
-        case .notRegistered, .notFound:
+            return status()
+        case (false, .notRegistered), (false, .notFound):
+            return initialStatus
+        case (true, .enabled):
+            return .enabled
+        case (true, .requiresApproval):
+            if openSettingsOnApproval { openSettings() }
+            return .requiresApproval
+        case (true, .notRegistered), (true, .notFound):
             do {
                 try register()
             } catch let error as NSError {
                 let currentStatus = status()
-                if currentStatus == .enabled { return }
                 if currentStatus == .requiresApproval || Self.isServiceError(error, kSMErrorLaunchDeniedByUser) {
-                    openSettings()
-                    return
+                    if openSettingsOnApproval { openSettings() }
+                    return .requiresApproval
                 }
-                if Self.isServiceError(error, kSMErrorAlreadyRegistered) { return }
+                if currentStatus == .enabled { return .enabled }
+                if Self.isServiceError(error, kSMErrorAlreadyRegistered) { return currentStatus }
                 throw error
             }
-            if status() == .requiresApproval { openSettings() }
+            let currentStatus = status()
+            if currentStatus == .requiresApproval && openSettingsOnApproval { openSettings() }
+            return currentStatus
         @unknown default:
             throw NSError(domain: Self.serviceErrorDomain, code: kSMErrorInternalFailure)
         }

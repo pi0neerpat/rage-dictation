@@ -109,6 +109,72 @@ final class LoginItemManagerTests: XCTestCase {
         XCTAssertEqual(openCount, 1)
     }
 
+    func testSetEnabledLaunchDeniedReturnsApprovalWithoutOpeningSettingsWhenSuppressed() throws {
+        var openCount = 0
+        let manager = LoginItemManager(
+            status: { .notRegistered },
+            register: { throw self.serviceError(kSMErrorLaunchDeniedByUser) },
+            unregister: {},
+            openSettings: { openCount += 1 }
+        )
+
+        XCTAssertEqual(try manager.setEnabled(true, openSettingsOnApproval: false), .requiresApproval)
+        XCTAssertEqual(openCount, 0)
+    }
+
+    func testSetEnabledFalseUnregistersEnabledAndPendingItems() throws {
+        for initialStatus in [Status.enabled, .requiresApproval] {
+            var status = initialStatus
+            var unregisterCount = 0
+            let manager = LoginItemManager(
+                status: { status },
+                register: { XCTFail("Disabling must not register") },
+                unregister: { unregisterCount += 1; status = .notRegistered },
+                openSettings: { XCTFail("Disabling must not open Settings") }
+            )
+
+            XCTAssertEqual(try manager.setEnabled(false), .notRegistered)
+            XCTAssertEqual(unregisterCount, 1)
+        }
+    }
+
+    func testSetEnabledFalseDoesNothingForUnregisteredItems() throws {
+        for initialStatus in [Status.notRegistered, .notFound] {
+            let manager = LoginItemManager(
+                status: { initialStatus },
+                register: { XCTFail("Disabling must not register") },
+                unregister: { XCTFail("Unregistered items must not unregister") },
+                openSettings: { XCTFail("Disabling must not open Settings") }
+            )
+
+            XCTAssertEqual(try manager.setEnabled(false), initialStatus)
+        }
+    }
+
+    func testSetEnabledTrueReturnsEnabledWithoutRegistering() throws {
+        let manager = LoginItemManager(
+            status: { .enabled },
+            register: { XCTFail("Enabled items must not register") },
+            unregister: { XCTFail("Enabling must not unregister") },
+            openSettings: { XCTFail("Enabled items need no approval") }
+        )
+
+        XCTAssertEqual(try manager.setEnabled(true), .enabled)
+    }
+
+    func testSetEnabledTrueOpensSettingsForExistingApprovalByDefault() throws {
+        var openCount = 0
+        let manager = LoginItemManager(
+            status: { .requiresApproval },
+            register: { XCTFail("Pending items must not register again") },
+            unregister: { XCTFail("Enabling must not unregister") },
+            openSettings: { openCount += 1 }
+        )
+
+        XCTAssertEqual(try manager.setEnabled(true), .requiresApproval)
+        XCTAssertEqual(openCount, 1)
+    }
+
     func testRegistrationErrorWithApprovalStatusOpensSettings() throws {
         var status = Status.notRegistered
         var openCount = 0

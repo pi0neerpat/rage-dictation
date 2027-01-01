@@ -1,5 +1,6 @@
 import AppKit
 import DictationCore
+import ServiceManagement
 import SwiftUI
 
 enum SettingsTab: String, CaseIterable, Hashable {
@@ -68,6 +69,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
     @Published var updateResult: UpdateCheckResult?
     @Published var isCheckingForUpdates = false
     @Published var finderError: String?
+    @Published private(set) var loginItemStatus: SMAppService.Status
+    @Published private(set) var loginItemError: String?
 
     private var shortcutMonitor: Any?
     private var onboardingWindow: NSWindow?
@@ -96,6 +99,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
     let onDeactivateLicense: () -> Void
     let onBuyLicense: () -> Void
     let onboardingCapture: OnboardingCaptureHandler
+    private let loginItemManager: LoginItemManager
+    private let onLoginItemChanged: () -> Void
 
     init(
         stateDirectory: URL,
@@ -113,7 +118,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
         onActivateLicense: @escaping (String) -> Void,
         onDeactivateLicense: @escaping () -> Void,
         onBuyLicense: @escaping () -> Void,
-        onboardingCapture: @escaping OnboardingCaptureHandler
+        onboardingCapture: @escaping OnboardingCaptureHandler,
+        loginItemManager: LoginItemManager = .mainApp,
+        onLoginItemChanged: @escaping () -> Void = {}
     ) {
         self.stateDirectory = stateDirectory
         self.modelsDir = modelsDir
@@ -131,6 +138,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
         self.onDeactivateLicense = onDeactivateLicense
         self.onBuyLicense = onBuyLicense
         self.onboardingCapture = onboardingCapture
+        self.loginItemManager = loginItemManager
+        self.onLoginItemChanged = onLoginItemChanged
+        self.loginItemStatus = loginItemManager.status()
 
         let window = SetupWindow(
             contentRect: NSRect(origin: .zero, size: SetupLayout.settingsMinSize),
@@ -157,6 +167,29 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate, NSTo
 
         window.host(SettingsContentView(controller: self), minimumContentSize: SetupLayout.settingsMinSize)
         window.center()
+    }
+
+    func syncLoginItemStatus() {
+        let status = loginItemManager.status()
+        guard status != loginItemStatus else { return }
+        loginItemError = nil
+        loginItemStatus = status
+        onLoginItemChanged()
+    }
+
+    func setLoginItemEnabled(_ enabled: Bool, openSettingsOnApproval: Bool = true) {
+        do {
+            loginItemStatus = try loginItemManager.setEnabled(enabled, openSettingsOnApproval: openSettingsOnApproval)
+            loginItemError = nil
+        } catch {
+            loginItemStatus = loginItemManager.status()
+            loginItemError = "Couldn’t update the login setting ·"
+        }
+        onLoginItemChanged()
+    }
+
+    func openLoginItemsSettings() {
+        loginItemManager.openSettings()
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
